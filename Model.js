@@ -81,17 +81,201 @@ function parseTasks(raw) {
 // "notch summary -json" -- today's and this week's finished-entry totals.
 // null (not zeros) when unavailable, e.g. a notch older than the summary
 // command: that falls through to launching the TUI, which fails with no
-// TTY and prints nothing on stdout, and the popout hides the totals row
-// rather than showing a misleading 0:00:00.
+// TTY and prints nothing on stdout, and the popout hides the stats strip
+// rather than showing a misleading 0:00:00. v0.11.0 adds money
+// (earnedToday, earnedWeek, unbilled, outstanding); hasMoney says whether
+// this notch sent it, so the unbilled tile hides on v0.10.
 function parseSummary(raw) {
   if (!raw) return null
   try {
     var parsed = JSON.parse(raw)
     if (!parsed || typeof parsed.todaySeconds !== "number" || typeof parsed.weekSeconds !== "number") return null
-    return { todaySeconds: parsed.todaySeconds, weekSeconds: parsed.weekSeconds }
+    var num = function(v) { return typeof v === "number" && isFinite(v) ? v : 0 }
+    return {
+      todaySeconds: parsed.todaySeconds,
+      weekSeconds: parsed.weekSeconds,
+      hasMoney: typeof parsed.unbilled === "number",
+      earnedToday: num(parsed.earnedToday),
+      earnedWeek: num(parsed.earnedWeek),
+      unbilled: num(parsed.unbilled),
+      outstanding: num(parsed.outstanding)
+    }
   } catch (e) {
     return null
   }
+}
+
+// ---------- Version gating ----------
+//
+// An unknown subcommand on an old notch falls through to the TUI, which
+// exits 1 with no TTY and prints nothing. So the panel asks "notch version
+// -json" once (v0.9.0 and later answer it) and hides what this notch can't
+// do, instead of running a command that fails.
+
+// "notch version -json" ({"version":"0.11.0",...}) or the plain line
+// ("notch v0.11.0 (...) linux/amd64"). Returns {major, minor, patch, dev}
+// or null when it can't tell (no output: a notch older than v0.9.0, or no
+// notch at all). A local build reports "dev" and is treated as the newest.
+function parseVersion(raw) {
+  var text = String(raw || "").trim()
+  if (text === "") return null
+  var v = text
+  try {
+    var parsed = JSON.parse(text)
+    if (parsed && typeof parsed.version === "string") v = parsed.version
+    else return null
+  } catch (e) {
+    var m = text.match(/^notch\s+(\S+)/)
+    if (!m) return null
+    v = m[1]
+  }
+  if (v === "dev") return { major: 0, minor: 0, patch: 0, dev: true }
+  var mv = String(v).match(/^v?(\d+)\.(\d+)\.(\d+)/)
+  if (!mv) return null
+  return { major: parseInt(mv[1], 10), minor: parseInt(mv[2], 10), patch: parseInt(mv[3], 10), dev: false }
+}
+
+// Whether version (from parseVersion) is at least "x.y.z". A dev build is;
+// an unknown one (null) isn't.
+function versionAtLeast(version, min) {
+  if (!version) return false
+  if (version.dev) return true
+  var m = String(min).match(/^v?(\d+)\.(\d+)\.(\d+)/)
+  if (!m) return false
+  var want = [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)]
+  var have = [version.major, version.minor, version.patch]
+  for (var i = 0; i < 3; i++) {
+    if (have[i] !== want[i]) return have[i] > want[i]
+  }
+  return true
+}
+
+// What the panel may call on this notch. Every flag names the CLI it
+// unlocks, so a tab body can gate a control on exactly what it runs.
+//   v0.10.0: summary, entries --project/--task, delete, edit --from-*
+//            and --start/--end on an entry.
+//   v0.11.0: money in summary and clients/projects -json, report,
+//            entries --from/--to, clients/projects add/edit/delete,
+//            edit --invoiced/--paid, start --start/--end and @placement.
+function features(version) {
+  var v10 = versionAtLeast(version, "0.10.0")
+  var v11 = versionAtLeast(version, "0.11.0")
+  return {
+    summary: v10,
+    sessions: v10,
+    delete: v10,
+    editTask: v10,
+    money: v11,
+    report: v11,
+    entriesRange: v11,
+    catalog: v11,
+    billing: v11,
+    logPast: v11,
+    placement: v11
+  }
+}
+
+// ---------- Money ----------
+
+// A client's hourly rate from "notch clients -json" (v0.11.0), matched by
+// name the way status reports it (client names are unique). 0 when the
+// client isn't there or has no rate.
+function clientRate(clients, clientName) {
+  var name = String(clientName || "")
+  if (!name || !clients) return 0
+  for (var i = 0; i < clients.length; i++) {
+    var c = clients[i]
+    if (c && c.name === name) return typeof c.hourlyRate === "number" && isFinite(c.hourlyRate) ? c.hourlyRate : 0
+  }
+  return 0
+}
+
+// Seconds at an hourly rate, rounded to cents once, as notch does.
+function earnedFor(seconds, rate) {
+  var s = Number(seconds) || 0
+  var r = Number(rate) || 0
+  if (s <= 0 || r <= 0) return 0
+  return Math.round(s / 3600 * r * 100) / 100
+}
+
+// "$1,057.50". notch has no currency setting; the TUI writes dollars too.
+function formatMoney(amount) {
+  var n = Number(amount)
+  if (!isFinite(n)) n = 0
+  var neg = n < 0
+  var cents = Math.round(Math.abs(n) * 100)
+  var whole = Math.floor(cents / 100)
+  var frac = cents % 100
+  var digits = String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+  return (neg ? "-$" : "$") + digits + "." + (frac < 10 ? "0" : "") + frac
+}
+
+// ---------- Colour ----------
+
+// The theme's green (colors.toml's "green" or "color2"), for the running
+// state. The shell's palette has no green, so the panel reads the theme
+// file itself. "" when there's none.
+function parseThemeGreen(raw) {
+  var lines = String(raw || "").split("\n")
+  var named = {}
+  for (var i = 0; i < lines.length; i++) {
+    var m = lines[i].match(/^\s*([A-Za-z0-9_-]+)\s*=\s*["']?(#[0-9A-Fa-f]{6})/)
+    if (m) named[m[1]] = m[2]
+  }
+  return named.green || named.color2 || ""
+}
+
+function _channels(c) {
+  if (typeof c === "string") {
+    var m = c.match(/^#?([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})$/)
+    if (!m) return null
+    return { r: parseInt(m[1], 16) / 255, g: parseInt(m[2], 16) / 255, b: parseInt(m[3], 16) / 255 }
+  }
+  if (c && typeof c.r === "number") return { r: c.r, g: c.g, b: c.b }
+  return null
+}
+
+function _lin(v) {
+  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+}
+
+// WCAG 2.x relative luminance of "#rrggbb" or a QML color ({r,g,b} 0..1).
+function luminance(c) {
+  var ch = _channels(c)
+  if (!ch) return 0
+  return 0.2126 * _lin(ch.r) + 0.7152 * _lin(ch.g) + 0.0722 * _lin(ch.b)
+}
+
+function contrastRatio(a, b) {
+  var la = luminance(a)
+  var lb = luminance(b)
+  var hi = Math.max(la, lb)
+  var lo = Math.min(la, lb)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+// fg at alpha over an opaque bg, as {r,g,b} 0..1 -- what a translucent
+// fill or ring actually shows, for measuring its contrast. Rounded to 8
+// bits a channel, as the screen draws it (#D4E2E4 at 0.55 over #0A0C10 is
+// #798285, the ring on the design boards).
+function over(fg, alpha, bg) {
+  var f = _channels(fg)
+  var b = _channels(bg)
+  if (!f || !b) return null
+  var a = Math.max(0, Math.min(1, Number(alpha)))
+  var mix = function(x, y) { return Math.round((x * a + y * (1 - a)) * 255) / 255 }
+  return { r: mix(f.r, b.r), g: mix(f.g, b.g), b: mix(f.b, b.b) }
+}
+
+// The first candidate colour that reaches min contrast on bg, else the
+// last one (the caller's safe fallback, normally the foreground). Keeps a
+// theme whose green or accent is too faint from drawing unreadable text.
+function readable(candidates, bg, min) {
+  for (var i = 0; i < candidates.length; i++) {
+    var c = candidates[i]
+    if (_channels(c) && contrastRatio(c, bg) >= min) return c
+  }
+  return candidates[candidates.length - 1]
 }
 
 // Quick-add's live filter over the recent-timers list: a case-insensitive
@@ -326,4 +510,73 @@ function formatSeconds(totalSeconds) {
   var m = Math.floor((s % 3600) / 60)
   var sec = s % 60
   return h + ":" + (m < 10 ? "0" : "") + m + ":" + (sec < 10 ? "0" : "") + sec
+}
+
+// The least alpha, from `from` up in steps of 0.05, at which fg over bg
+// reaches min contrast against bg; 1 if none does. Keeps a translucent
+// line (a control border, the focus ring) at the shell's alpha where that
+// passes, and strengthens it on a theme where it wouldn't.
+function alphaFor(fg, bg, min, from) {
+  var a = Math.max(0, Math.min(1, Number(from) || 0))
+  for (; a < 1; a = Math.round((a + 0.05) * 100) / 100) {
+    var mixed = over(fg, a, bg)
+    if (mixed && contrastRatio(mixed, bg) >= min) return a
+  }
+  return 1
+}
+
+// The focus ring's alpha: the lowest, from `from` up in 0.05 steps, at
+// which the ring (ring at alpha over bg) reaches min contrast against bg
+// and against every fill a focused control can sit on. fills is a list of
+// {color, alpha}, each drawn over bg (the hover, selected, pressed and
+// primary fills). Where no alpha clears them all, 1: the strongest ring,
+// and the gap ring in the background colour that NotchButton draws inside
+// it keeps the ring itself against the background (3:1 from alphaFor).
+function focusAlphaFor(ring, bg, fills, min, from) {
+  var a = Math.max(0, Math.min(1, Number(from) || 0))
+  var under = (fills || []).map(function(f) { return over(f.color, f.alpha, bg) })
+  for (;; a = Math.min(1, Math.round((a + 0.05) * 100) / 100)) {
+    var mixed = over(ring, a, bg)
+    var ok = mixed && contrastRatio(mixed, bg) >= min
+    for (var i = 0; ok && i < under.length; i++)
+      ok = under[i] !== null && contrastRatio(mixed, under[i]) >= min
+    if (ok || a >= 1) return a
+  }
+}
+
+// ---------- Focus order ----------
+
+// Tab and Shift+Tab through the panel's controls. `available` is one flag
+// per focus stop, in visual order; `current` is the stop holding focus, or
+// -1 for none (focus on the panel itself). Returns the next available stop
+// in `direction` (1 or -1), or -1 past the last (or before the first): the
+// shell then hands Tab on to the bar's next panel, as it did before the
+// panel had controls on the Tab path. From none, Tab goes to the first
+// stop and Shift+Tab to the last.
+function nextFocusStop(available, current, direction) {
+  var n = available ? available.length : 0
+  var step = direction < 0 ? -1 : 1
+  var i = current < 0 || current >= n ? (step > 0 ? -1 : n) : current
+  for (i += step; i >= 0 && i < n; i += step) {
+    if (available[i]) return i
+  }
+  return -1
+}
+
+// ---------- Tabs ----------
+
+// The panel's tabs, in order, with the number key that opens each. The
+// shell draws the tab row from this; each id has a matching *Tab.qml.
+var tabs = [
+  { id: "timers", label: "Timers", key: "1" },
+  { id: "clients", label: "Clients", key: "2" },
+  { id: "reports", label: "Reports", key: "3" }
+]
+
+// Index into tabs for a typed key ("1", "2", "3"), or -1.
+function tabIndexForKey(text) {
+  for (var i = 0; i < tabs.length; i++) {
+    if (tabs[i].key === text) return i
+  }
+  return -1
 }
