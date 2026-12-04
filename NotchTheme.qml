@@ -49,11 +49,30 @@ QtObject {
   // 3:1 for a focus indicator. It belongs in aliasOS's Style.qml too; until
   // then the plugin sets it here. A theme that asks for a stronger ring
   // keeps it.
-  readonly property real focusAlpha: Model.alphaFor(Style.focusStateColor(foreground, accent, urgent), background, 3, Math.max(0.55, Style.focusBorderAlpha))
-  readonly property color focusRing: Util.alpha(Style.focusStateColor(foreground, accent, urgent), focusAlpha)
+  //
+  // The alpha is raised, for each theme at runtime, until the ring reaches
+  // 3:1 against the background and against every fill a focused control
+  // sits on: hover (a list's cursor row), selected (the running row, a
+  // checked button), pressed and the primary button's accent fill
+  // (Model.focusAlphaFor). It is drawn opaque, the ring's colour over the
+  // background, so the fill under the border can't shift it.
+  readonly property color _focusColor: Style.focusStateColor(foreground, accent, urgent)
+  readonly property real focusAlpha: Model.focusAlphaFor(_focusColor, background, [
+    { color: Style.hoverStateColor(foreground, accent, urgent), alpha: Style.hoverFillAlpha },
+    { color: Style.selectedStateColor(foreground, accent, urgent), alpha: Style.selectedFillAlpha },
+    { color: Style.pressedStateColor(foreground, accent, urgent), alpha: Style.pressedFillAlpha },
+    { color: accent, alpha: accentFillAlpha }
+  ], 3, Math.max(0.55, Style.focusBorderAlpha))
+  readonly property var _focusMix: Model.over(_focusColor, focusAlpha, background)
+  readonly property color focusRing: _focusMix ? Qt.rgba(_focusMix.r, _focusMix.g, _focusMix.b, 1) : _focusColor
   // Two pixels, so focus differs from a bordered control's 1 px rest border
   // in width as well as tone.
   readonly property int focusWidth: Math.max(2, Style.focusBorderWidth)
+  // A gap in the background colour inside the ring (FocusRing.qml), so the
+  // ring meets the background on both edges whatever the fill: a theme
+  // whose fills no ring alpha clears, or a solid checked chip, still keeps
+  // the ring's 3:1 against the background.
+  readonly property int focusGap: 2
 
   // ---------- text ----------
 
@@ -77,7 +96,9 @@ QtObject {
   // on its selected row is 3.87:1).
   readonly property color dimOnSelected: Model.readable([dim, text],
     Model.over(Style.selectedStateColor(foreground, accent, urgent), Style.selectedFillAlpha, background), 4.5)
-  readonly property color accentFill: Util.alpha(accent, 0.16)
+  // The primary button's fill (the hero's stop button).
+  readonly property real accentFillAlpha: 0.16
+  readonly property color accentFill: Util.alpha(accent, accentFillAlpha)
   readonly property real disabledOpacity: Style.disabledOpacity
 
   // ---------- status colours, checked for contrast ----------

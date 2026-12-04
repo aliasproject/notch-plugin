@@ -525,6 +525,25 @@ function alphaFor(fg, bg, min, from) {
   return 1
 }
 
+// The focus ring's alpha: the lowest, from `from` up in 0.05 steps, at
+// which the ring (ring at alpha over bg) reaches min contrast against bg
+// and against every fill a focused control can sit on. fills is a list of
+// {color, alpha}, each drawn over bg (the hover, selected, pressed and
+// primary fills). Where no alpha clears them all, 1: the strongest ring,
+// and the gap ring in the background colour that NotchButton draws inside
+// it keeps the ring itself against the background (3:1 from alphaFor).
+function focusAlphaFor(ring, bg, fills, min, from) {
+  var a = Math.max(0, Math.min(1, Number(from) || 0))
+  var under = (fills || []).map(function(f) { return over(f.color, f.alpha, bg) })
+  for (;; a = Math.min(1, Math.round((a + 0.05) * 100) / 100)) {
+    var mixed = over(ring, a, bg)
+    var ok = mixed && contrastRatio(mixed, bg) >= min
+    for (var i = 0; ok && i < under.length; i++)
+      ok = under[i] !== null && contrastRatio(mixed, under[i]) >= min
+    if (ok || a >= 1) return a
+  }
+}
+
 // ---------- Focus order ----------
 
 // Tab and Shift+Tab through the panel's controls. `available` is one flag

@@ -17,7 +17,7 @@ A bar widget for aliasOS and Omarchy that shows your running [notch](https://git
   - **Timers:** your recent tasks. Start or stop one with a click, or expand it to see its sessions. Quick add: type a task name and press Enter; it starts under Uncategorized, and you can assign a client and project afterwards. Edit the running timer, a whole task or a single session, and delete a task, a session or the running timer, with confirmation.
   - **Footer:** Open notch (`o`) opens the full TUI, and `?` shows every key.
 - **Keyboard:** Tab and Shift+Tab move through the panel's controls (past the last, Tab moves to the bar's next panel), `1` `2` `3` switch tabs, `?` shows the keys, Space stops or resumes, `s` stops, `o` opens notch, Esc closes. In Timers, the arrow keys move and expand, Enter starts or stops the selected row, `n` quick adds, `e` edits, and `x` or Delete deletes.
-- **Accessibility:** every control is a real button with a 44 px target and a name for screen readers, and keyboard focus shows a ring at 0.55 alpha (4.98:1 on Night City).
+- **Accessibility:** every control is a real button with a 44 px target and a name for screen readers, and keyboard focus shows a ring of at least 3:1 against the background and every fill, in any theme: 0.55 alpha or more, raised per theme at runtime.
 
 The widget has no daemon of its own. Every action is a one-shot `notch` CLI call: `version`, `status`, `tasks`, `summary`, `entries`, `projects` and `clients` (with `-json`) to read, and `start`, `stop`, `edit` and `delete` to write. It also runs `notch watch` to pick up changes you make in the TUI right away.
 
@@ -78,6 +78,7 @@ The panel is split so each tab can be built on its own. Every file sits in the p
 | `NotchButton.qml` | The one button: 44 px target, accessible name, focus ring, variants `plain`, `bordered`, `primary` and `danger`, an optional key hint. |
 | `NotchChip.qml` | A toggle chip for a range picker, built on `NotchButton`. |
 | `NotchField.qml` | A labelled text field with an error line tied to it. |
+| `FocusRing.qml` | The focus ring every control draws: opaque, 3:1 on the background and on every fill (the alpha is raised per theme at runtime), with a gap in the background colour inside it. |
 | `NotchConfirm.qml` | The confirm the shell shows for any tab. |
 | `NameField.qml` | A typeahead field for a client or project name. |
 | `Model.js` | Parsing, formatting, version gating, money and contrast helpers. |
@@ -142,7 +143,7 @@ A tab reads anything else, such as `notch report -json` or `notch entries --from
 
 A notch older than v0.9.0 doesn't answer `version` (an unknown subcommand falls through to the TUI and exits 1), so every flag is off; a local `dev` build has them all. notch's README "Scripting" section documents each command's JSON.
 
-`Model.js` helpers for tab bodies: `parseVersion`, `versionAtLeast`, `features`, `parseSummary`, `parseTasks`, `parseEntries`, `parseClients`, `parseProjects`, `clientRate`, `earnedFor`, `formatMoney`, `formatSeconds`, `formatSessionLabel`, `formatClockTime`, `parseClockTime`, `toRfc3339`, `startOfDayMs`, `startOfWeekMs`, `billingLabel`, `contrastRatio`, `readable`, `tabs` and `nextFocusStop`. Add new parsing there with a test in `test/model.test.js`.
+`Model.js` helpers for tab bodies: `parseVersion`, `versionAtLeast`, `features`, `parseSummary`, `parseTasks`, `parseEntries`, `parseClients`, `parseProjects`, `clientRate`, `earnedFor`, `formatMoney`, `formatSeconds`, `formatSessionLabel`, `formatClockTime`, `parseClockTime`, `toRfc3339`, `startOfDayMs`, `startOfWeekMs`, `billingLabel`, `contrastRatio`, `readable`, `alphaFor`, `focusAlphaFor`, `tabs` and `nextFocusStop`. Add new parsing there with a test in `test/model.test.js`.
 
 ## License
 

@@ -1243,17 +1243,15 @@ Item {
             foreground: root.theme.foreground
           }
 
-          // The keyboard cursor's ring at the panel's 0.55 focus alpha:
-          // CursorSurface draws the shell's hover border, 0.25 by default
-          // (1.92:1), under the 3:1 a focus indicator needs.
-          Rectangle {
+          // The keyboard cursor's ring, the panel's focus ring (3:1 on the
+          // row's fills and the background): CursorSurface draws the
+          // shell's hover border, 0.25 by default (1.92:1), under the 3:1 a
+          // focus indicator needs.
+          FocusRing {
+            theme: root.theme
             anchors.fill: parent
             anchors.leftMargin: row.isSession ? Style.space(10) + Style.bar.iconCanvas : 0
             visible: row.rowSelected
-            color: "transparent"
-            radius: root.theme.radius
-            border.width: root.theme.focusWidth
-            border.color: root.theme.focusRing
           }
 
           // ----- task row -----

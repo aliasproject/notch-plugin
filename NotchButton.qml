@@ -3,8 +3,8 @@ import qs.Commons
 import qs.Ui
 
 // The panel's one button: at least a 44 px target (theme.target), a real
-// accessible button with a name, a 0.55 focus ring, and hover and pressed
-// fills. Glyph only (a square icon button), text only, or both, with an
+// accessible button with a name, the panel's focus ring (FocusRing.qml),
+// and hover and pressed fills. Glyph only (a square icon button), text only, or both, with an
 // optional key hint on the right ("o").
 //
 //   NotchButton { theme: shell.theme; iconText: "󰆍"; text: "Open notch"; hint: "o"
@@ -105,14 +105,19 @@ FocusScope {
       : root.hovered ? root.theme.hoverFill
       : root.variant === "primary" ? root.theme.accentFill
       : "transparent"
-    border.width: root.showFocus ? root.theme.focusWidth
-      : root.variant === "plain" ? 0 : 1
-    border.color: root.showFocus ? root.theme.focusRing
-      : root.variant === "primary" ? root.theme.accent
+    // Focused, FocusRing below draws the ring over this border.
+    border.width: root.variant === "plain" ? 0 : 1
+    border.color: root.variant === "primary" ? root.theme.accent
       : root.variant === "danger" ? root.theme.errorText
       : root.theme.line
 
     Behavior on color { ColorAnimation { duration: 120 } }
+  }
+
+  FocusRing {
+    theme: root.theme
+    anchors.fill: parent
+    visible: root.showFocus
   }
 
   Row {

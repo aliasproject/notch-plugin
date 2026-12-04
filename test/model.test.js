@@ -158,3 +158,34 @@ test("nextFocusStop walks available stops in order, -1 past the ends", () => {
   assert.equal(Model.nextFocusStop([false, false], -1, 1), -1)
   assert.equal(Model.nextFocusStop([], -1, 1), -1)
 })
+
+test("focusAlphaFor gives the ring 3:1 on the background and every fill, in every palette", () => {
+  const palettes = {
+    nightCity: { fg: "#D4E2E4", bg: "#0A0C10", accent: "#E8CF45", alpha: 0.6 },
+    aether: { fg: "#B7D2E5", bg: "#0D171F", accent: "#91B0DE", alpha: 0.65 },
+    lightSynthetic: { fg: "#2B2B2B", bg: "#F4F1EA", accent: "#2F5FA8", alpha: 0.7 },
+    dimDarkSynthetic: { fg: "#9AA5A8", bg: "#1E2226", accent: "#C08A4A", alpha: 0.8 },
+  }
+  for (const [name, p] of Object.entries(palettes)) {
+    // The shell's fill alphas: hover 0.08, selected 0.18, pressed 0.22,
+    // and the plugin's primary (accent) fill 0.16.
+    const fills = [
+      { color: p.fg, alpha: 0.08 }, { color: p.fg, alpha: 0.18 },
+      { color: p.fg, alpha: 0.22 }, { color: p.accent, alpha: 0.16 },
+    ]
+    const a = Model.focusAlphaFor(p.fg, p.bg, fills, 3, 0.55)
+    assert.equal(a, p.alpha, name)
+    const ring = Model.over(p.fg, a, p.bg)
+    assert.ok(Model.contrastRatio(ring, p.bg) >= 3, name + " ring on background")
+    for (const f of fills) {
+      assert.ok(Model.contrastRatio(ring, Model.over(f.color, f.alpha, p.bg)) >= 3,
+        name + " ring on fill " + f.color + "@" + f.alpha)
+    }
+  }
+  // Aether's old 0.55 ring on its selected fill was under 3:1.
+  const sel = Model.over("#B7D2E5", 0.18, "#0D171F")
+  assert.ok(Model.contrastRatio(Model.over("#B7D2E5", 0.55, "#0D171F"), sel) < 3)
+  // No alpha clears a fill as strong as the ring: 1, and the gap ring
+  // keeps the ring against the background.
+  assert.equal(Model.focusAlphaFor("#D4E2E4", "#0A0C10", [{ color: "#D4E2E4", alpha: 1 }], 3, 0.55), 1)
+})

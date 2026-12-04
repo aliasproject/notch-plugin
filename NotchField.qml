@@ -72,13 +72,11 @@ FocusScope {
 
       // The 0.55 ring on focus; urgent while the field has an error. Drawn
       // over the field's own border, which uses the shell's fainter one.
-      Rectangle {
+      FocusRing {
+        theme: root.theme
         anchors.fill: parent
-        color: "transparent"
-        radius: root.theme.radius
         visible: field.activeFocus || root.errorText !== ""
-        border.width: root.theme.focusWidth
-        border.color: root.errorText !== "" ? root.theme.errorText : root.theme.focusRing
+        ringColor: root.errorText !== "" ? root.theme.errorText : root.theme.focusRing
       }
     }
 
