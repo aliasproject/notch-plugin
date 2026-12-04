@@ -136,3 +136,25 @@ test("alphaFor keeps the shell's alpha where it passes and raises it where it do
   // Nothing reaches it: full strength.
   assert.equal(Model.alphaFor("#111111", "#101010", 3, 0.4), 1)
 })
+
+test("nextFocusStop walks available stops in order, -1 past the ends", () => {
+  const all = [true, true, true]
+  assert.equal(Model.nextFocusStop(all, -1, 1), 0)
+  assert.equal(Model.nextFocusStop(all, -1, -1), 2)
+  assert.equal(Model.nextFocusStop(all, 0, 1), 1)
+  assert.equal(Model.nextFocusStop(all, 2, 1), -1)
+  assert.equal(Model.nextFocusStop(all, 0, -1), -1)
+  // The shell's order: hero button, hero edit (idle: off), tabs 1-3
+  // (2 and 3 unavailable), the tab body, Open notch, ?.
+  const shell = [true, false, true, false, false, true, true, true]
+  const walk = (dir) => {
+    const order = []
+    let i = -1
+    do { i = Model.nextFocusStop(shell, i, dir); order.push(i) } while (i !== -1)
+    return order
+  }
+  assert.deepEqual(walk(1), [0, 2, 5, 6, 7, -1])
+  assert.deepEqual(walk(-1), [7, 6, 5, 2, 0, -1])
+  assert.equal(Model.nextFocusStop([false, false], -1, 1), -1)
+  assert.equal(Model.nextFocusStop([], -1, 1), -1)
+})

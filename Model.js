@@ -525,6 +525,25 @@ function alphaFor(fg, bg, min, from) {
   return 1
 }
 
+// ---------- Focus order ----------
+
+// Tab and Shift+Tab through the panel's controls. `available` is one flag
+// per focus stop, in visual order; `current` is the stop holding focus, or
+// -1 for none (focus on the panel itself). Returns the next available stop
+// in `direction` (1 or -1), or -1 past the last (or before the first): the
+// shell then hands Tab on to the bar's next panel, as it did before the
+// panel had controls on the Tab path. From none, Tab goes to the first
+// stop and Shift+Tab to the last.
+function nextFocusStop(available, current, direction) {
+  var n = available ? available.length : 0
+  var step = direction < 0 ? -1 : 1
+  var i = current < 0 || current >= n ? (step > 0 ? -1 : n) : current
+  for (i += step; i >= 0 && i < n; i += step) {
+    if (available[i]) return i
+  }
+  return -1
+}
+
 // ---------- Tabs ----------
 
 // The panel's tabs, in order, with the number key that opens each. The

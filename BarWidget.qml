@@ -94,17 +94,33 @@ Panel {
   readonly property real runningRate: running && features.money ? Model.clientRate(allClients, statusClientName) : 0
   readonly property real runningCost: Model.earnedFor(elapsedSeconds, runningRate)
 
-  // Today / this week / unbilled, ticking live: summary's finished totals
-  // plus the running entry's share since each period began (clipped the
-  // same way notch's status.Summarize clips finished entries). The running
-  // entry isn't invoiced, so its cost so far counts as unbilled too.
+  // Today / this week, ticking live: summary's finished totals plus the
+  // running entry's share since each period began (clipped the same way
+  // notch's status.Summarize clips finished entries).
   function _runningSecondsSince(periodStartMs) {
     if (!running || startTimeMs <= 0) return 0
     return Math.max(0, Math.floor((nowMs - Math.max(startTimeMs, periodStartMs)) / 1000))
   }
-  readonly property int todaySeconds: summaryTodaySeconds + _runningSecondsSince(Model.startOfDayMs(nowMs))
-  readonly property int weekSeconds: summaryWeekSeconds + _runningSecondsSince(Model.startOfWeekMs(nowMs))
-  readonly property real unbilled: summaryUnbilled + runningCost
+  readonly property int todaySeconds: holdTotals ? heldTodaySeconds
+    : summaryTodaySeconds + _runningSecondsSince(Model.startOfDayMs(nowMs))
+  readonly property int weekSeconds: holdTotals ? heldWeekSeconds
+    : summaryWeekSeconds + _runningSecondsSince(Model.startOfWeekMs(nowMs))
+  // Finished entries not yet invoiced, as summary, the CLI and the TUI
+  // count it: the running timer joins it once it stops.
+  readonly property real unbilled: summaryUnbilled
+
+  // When the running entry stops (or another replaces it), status lands
+  // before the summary that counts it as finished. Today and this week
+  // hold their last values until that summary lands, instead of dipping
+  // by the stopped entry's time for one poll.
+  property bool holdTotals: false
+  property int heldTodaySeconds: 0
+  property int heldWeekSeconds: 0
+  // Summary requests made, and the request the running summary answers. A
+  // request made while one is running runs again when it exits, so the
+  // totals reflect the latest write, and only the latest clears the hold.
+  property int summaryRequested: 0
+  property int summaryStarted: 0
 
   // Status has just been re-read (status* above are fresh).
   signal statusLanded()
@@ -161,7 +177,27 @@ Panel {
 
   function refreshSummary() {
     if (!features.summary && version !== null) return
-    if (!summaryProc.running) summaryProc.running = true
+    summaryRequested++
+    _startSummary()
+  }
+
+  // One run at a time: a request made during a run starts the next once
+  // that run has both exited and delivered its output.
+  property bool summaryStreamPending: false
+  function _startSummary() {
+    if (summaryProc.running || summaryStreamPending) return
+    if (summaryStarted === summaryRequested) return
+    summaryStarted = summaryRequested
+    summaryStreamPending = true
+    summaryProc.running = true
+  }
+
+  // A run ended: let go of the held totals if it answered the latest
+  // request, else run the latest.
+  function _summaryDone() {
+    if (summaryProc.running || summaryStreamPending) return
+    if (summaryStarted === summaryRequested) holdTotals = false
+    else _startSummary()
   }
 
   function refreshVersion() {
@@ -234,6 +270,57 @@ Panel {
     if (cmd) runAction(cmd)
   }
 
+  // Tab and Shift+Tab, in visual order: the hero's button and edit area,
+  // the tabs, the active tab's body (its focusFirst/focusLast/focusNext),
+  // Open notch, then ?. Past either end Tab moves to the bar's next panel,
+  // the hotkey it was before (Model.nextFocusStop).
+  readonly property int _bodyStop: 2 + Model.tabs.length
+  function _focusStops() {
+    var stops = [heroButton, heroLabelsArea]
+    for (var i = 0; i < Model.tabs.length; i++) stops.push(tabRepeater.itemAt(i))
+    stops.push(activeTab, openButton, helpButton)
+    return stops
+  }
+
+  // The stop holding focus, or -1: the focused item or the nearest
+  // ancestor of it that's a stop (the body holds its own controls).
+  function _currentStop(stops) {
+    var f = frame.Window.activeFocusItem
+    while (f) {
+      var i = stops.indexOf(f)
+      if (i >= 0) return i
+      f = f.parent
+    }
+    return -1
+  }
+
+  function focusStep(direction) {
+    var stops = _focusStops()
+    var current = _currentStop(stops)
+    if (current === _bodyStop && activeTab.focusNext(direction)) return
+    var available = stops.map(function(item, i) {
+      if (!item) return false
+      if (i === root._bodyStop) return item.ready === true
+      return item.visible && item.enabled
+    })
+    for (;;) {
+      var next = Model.nextFocusStop(available, current, direction)
+      if (next < 0) {
+        restoreFocus()
+        switchPanel(direction)
+        return
+      }
+      if (next !== _bodyStop) {
+        stops[next].forceActiveFocus()
+        return
+      }
+      if (direction > 0 ? activeTab.focusFirst() : activeTab.focusLast()) return
+      // Nothing in the body takes focus: skip it.
+      available[next] = false
+      current = next
+    }
+  }
+
   function toggleHelp() {
     helpOpen = !helpOpen
     if (helpOpen) Qt.callLater(function() { overlayKeys.forceActiveFocus() })
@@ -287,7 +374,9 @@ Panel {
 
   onOpenedChanged: if (opened) {
     theme.reloadTheme()
-    if (version === null) refreshVersion()
+    // Every open: an upgrade or downgrade of notch since the last one
+    // updates the feature flags without a shell restart.
+    refreshVersion()
     if (!tabAvailable(currentTab)) currentTab = 0
     for (var i = 0; i < tabItems.length; i++) tabItems[i].panelOpened()
     refreshCatalog()
@@ -331,6 +420,15 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         var parsed = Model.parseStatus(text)
+        // The running entry stopped or changed: freeze today and this week
+        // until the summary that counts it lands (summaryProc clears it).
+        if (root.running && root.summaryAvailable
+            && (parsed.class !== "running" || parsed.entryId !== root.statusEntryId)) {
+          root.heldTodaySeconds = root.todaySeconds
+          root.heldWeekSeconds = root.weekSeconds
+          root.holdTotals = true
+          if (!root.refreshPending) root.refreshSummary()
+        }
         root.statusText = parsed.text
         root.statusTooltip = parsed.tooltip
         root.statusClass = parsed.class
@@ -373,6 +471,10 @@ Panel {
   Process {
     id: summaryProc
     command: ["notch", "summary", "-json"]
+    onExited: {
+      Qt.callLater(root._summaryDone)
+      summaryStreamGuard.restart()
+    }
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -384,7 +486,22 @@ Panel {
           root.summaryHasMoney = parsed.hasMoney
           root.summaryUnbilled = parsed.unbilled
         }
+        root.summaryStreamPending = false
+        // A reply to an older request may predate the stop: the totals
+        // stay held until the latest one lands.
+        root._summaryDone()
       }
+    }
+  }
+
+  // A run that never delivers output (notch failed to start) mustn't stop
+  // later summaries: give up on its stream shortly after it exits.
+  Timer {
+    id: summaryStreamGuard
+    interval: 500
+    onTriggered: if (root.summaryStreamPending && !summaryProc.running) {
+      root.summaryStreamPending = false
+      root._summaryDone()
     }
   }
 
@@ -528,9 +645,9 @@ Panel {
     }
 
     Accessible.role: Accessible.Button
-    Accessible.name: root.running
-      ? "Notch, tracking " + root.chipTaskText + ", " + Model.formatSeconds(root.elapsedSeconds)
-      : "Notch, not tracking"
+    // Stable while running: the elapsed time would change the name every
+    // second, and a screen reader re-reads a changed name.
+    Accessible.name: root.running ? "Notch, tracking " + root.chipTaskText : "Notch, not tracking"
     Accessible.description: "Opens the notch panel"
     Accessible.onPressAction: root.toggle()
 
@@ -631,8 +748,13 @@ Panel {
       // PanelKeyCatcher: "a panel with an inline editor must set blocked").
       blocked: root.activeTab.blocksKeys || root.confirmOpen || root.helpOpen
       onCloseRequested: root.close()
-      onTabRequested: function(direction) { root.switchPanel(direction) }
-      onMoveRequested: function(dx, dy) { root.activeTab.keyMove(dx, dy) }
+      onTabRequested: function(direction) { root.focusStep(direction) }
+      // The arrows drive the tab's list: focus goes back to the panel, so
+      // Enter acts on the row rather than on a button Tab left focused.
+      onMoveRequested: function(dx, dy) {
+        if (!panelKeys.activeFocus) panelKeys.forceActiveFocus()
+        root.activeTab.keyMove(dx, dy)
+      }
       // Enter/Space on a selected row acts on the row; with nothing
       // selected, on the hero (stop, or resume the last task), so "open the
       // panel, Space" is a one-key stop/resume.
@@ -710,15 +832,20 @@ Panel {
             }
 
             // The state line, the task and client › project. While running
-            // it's a button that opens the edit form for the running entry.
-            Item {
+            // it's a button that opens the edit form for the running entry;
+            // idle, it's text (disabled, so Tab skips it, but not dimmed).
+            NotchButton {
               id: heroLabelsArea
+              theme: root.theme
               anchors.left: heroButton.right
               anchors.leftMargin: Style.spacing.xxxl
               anchors.right: heroClock.left
               anchors.rightMargin: Style.spacing.xl
               anchors.verticalCenter: parent.verticalCenter
-              height: Math.max(root.theme.target, heroLabels.implicitHeight)
+              minHeight: Math.max(root.theme.target, heroLabels.implicitHeight)
+              variant: "plain"
+              enabled: root.running
+              dimWhenDisabled: false
 
               readonly property string stateText: !root.notchAvailable ? "NOTCH UNAVAILABLE"
                 : root.running ? "● TRACKING" : "NOT TRACKING"
@@ -735,18 +862,12 @@ Panel {
                 return ""
               }
 
-              Accessible.role: root.running ? Accessible.Button : Accessible.StaticText
-              Accessible.name: root.running ? "Edit running timer: " + heroLabelsArea.taskText
+              accessibleRole: root.running ? Accessible.Button : Accessible.StaticText
+              accessibleName: root.running ? "Edit running timer: " + heroLabelsArea.taskText
                 : heroLabelsArea.stateText + ", " + heroLabelsArea.taskText
-              Accessible.description: heroLabelsArea.metaText
-              Accessible.onPressAction: root.editRunning()
-
-              Rectangle {
-                anchors.fill: parent
-                radius: root.theme.radius
-                visible: root.running && heroLabelsMouse.containsMouse
-                color: root.theme.hoverFill
-              }
+              accessibleDescription: heroLabelsArea.metaText
+              tooltipText: root.running ? "Click to edit (e) · Delete to discard" : ""
+              onClicked: root.editRunning()
 
               Column {
                 id: heroLabels
@@ -790,21 +911,6 @@ Panel {
                   Accessible.ignored: true
                 }
               }
-
-              MouseArea {
-                id: heroLabelsMouse
-                anchors.fill: parent
-                enabled: root.running
-                hoverEnabled: true
-                cursorShape: root.running ? Qt.PointingHandCursor : Qt.ArrowCursor
-                onClicked: root.editRunning()
-
-                PanelToolTip {
-                  visible: root.running && heroLabelsMouse.containsMouse
-                  text: "Click to edit (e) · Delete to discard"
-                  fontFamily: root.theme.fontFamily
-                }
-              }
             }
 
             // The clock, and what the running timer has earned so far.
@@ -815,7 +921,10 @@ Panel {
               spacing: Style.spacing.xxs
 
               Accessible.role: Accessible.StaticText
-              Accessible.name: "Elapsed " + Model.formatSeconds(root.elapsedSeconds)
+              // The ticking values go in the description, so the name
+              // doesn't change every second.
+              Accessible.name: "Elapsed time"
+              Accessible.description: Model.formatSeconds(root.elapsedSeconds)
                 + (costText.visible ? ", " + costText.text : "")
 
               Text {
@@ -872,7 +981,8 @@ Panel {
                 color: root.theme.tile
 
                 Accessible.role: Accessible.StaticText
-                Accessible.name: (index === 0 ? "Today" : index === 1 ? "This week" : "Unbilled") + " " + value
+                Accessible.name: index === 0 ? "Today" : index === 1 ? "This week" : "Unbilled"
+                Accessible.description: value
 
                 Column {
                   id: tileColumn
@@ -946,58 +1056,27 @@ Panel {
               anchors.fill: parent
 
               Repeater {
+                id: tabRepeater
                 model: Model.tabs.length
-                Item {
+                NotchButton {
                   id: tabButton
                   required property int index
                   readonly property var def: Model.tabs[index]
                   readonly property bool current: root.currentTab === index
-                  readonly property bool available: root.tabAvailable(index)
+                  theme: root.theme
                   width: tabBar.width / Model.tabs.length
                   height: tabBar.height
-                  enabled: available
-                  opacity: available ? 1 : root.theme.disabledOpacity
-
-                  Accessible.role: Accessible.PageTab
-                  Accessible.name: def.label
-                  Accessible.description: "Key " + def.key
-                  Accessible.checkable: true
-                  Accessible.checked: current
+                  variant: "plain"
+                  enabled: root.tabAvailable(index)
+                  prefix: def.key
+                  text: def.label
+                  foreground: current ? root.theme.text : root.theme.dim
+                  bold: current
+                  accessibleRole: Accessible.PageTab
+                  accessibleDescription: "Key " + def.key
                   Accessible.selectable: true
                   Accessible.selected: current
-                  Accessible.onPressAction: root.selectTab(index)
-
-                  Rectangle {
-                    anchors.fill: parent
-                    visible: tabMouse.containsMouse && tabButton.available && !tabButton.current
-                    color: root.theme.hoverFill
-                  }
-
-                  Row {
-                    anchors.centerIn: parent
-                    spacing: Style.spacing.lg
-
-                    Text {
-                      anchors.verticalCenter: parent.verticalCenter
-                      textFormat: Text.PlainText
-                      text: tabButton.def.key
-                      color: root.theme.dim
-                      font.family: root.theme.fontFamily
-                      font.pixelSize: root.theme.fontCaption
-                      Accessible.ignored: true
-                    }
-
-                    Text {
-                      anchors.verticalCenter: parent.verticalCenter
-                      textFormat: Text.PlainText
-                      text: tabButton.def.label
-                      color: tabButton.current ? root.theme.text : root.theme.dim
-                      font.family: root.theme.fontFamily
-                      font.pixelSize: root.theme.fontBody
-                      font.bold: tabButton.current
-                      Accessible.ignored: true
-                    }
-                  }
+                  onClicked: root.selectTab(tabButton.index)
 
                   Rectangle {
                     anchors.left: parent.left
@@ -1006,14 +1085,6 @@ Panel {
                     height: 2
                     visible: tabButton.current
                     color: root.theme.accent
-                  }
-
-                  MouseArea {
-                    id: tabMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: tabButton.available ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: root.selectTab(tabButton.index)
                   }
                 }
               }
@@ -1096,6 +1167,7 @@ Panel {
             spacing: Style.spacing.lg
 
             NotchButton {
+              id: openButton
               theme: root.theme
               width: parent.width - helpButton.width - parent.spacing
               leftAlign: true
@@ -1193,7 +1265,7 @@ Panel {
               { key: "s", label: "Stop" },
               { key: "o", label: "Open notch" },
               { key: "?", label: "Show or hide this sheet" },
-              { key: "tab", label: "Next panel in the bar" },
+              { key: "tab", label: "Next control; past the last, the next panel" },
               { key: "esc", label: "Close" }
             ].concat(root.activeTab ? root.activeTab.shortcuts : [])
 

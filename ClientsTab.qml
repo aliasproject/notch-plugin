@@ -33,4 +33,7 @@ Item {
   function keyActivate() { return false }
   function keyDelete() { return false }
   function keyText(t) { return false }
+  function focusFirst() { return false }
+  function focusLast() { return false }
+  function focusNext(direction) { return false }
 }

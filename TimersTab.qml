@@ -83,6 +83,23 @@ Item {
     return false
   }
 
+  // Tab and Shift+Tab from the shell. The only control here Tab stops on
+  // is the quick-add button; the rows are reached with the arrow keys.
+  // Each returns whether it took focus; focusNext(direction) false means
+  // focus leaves the tab body.
+  function focusFirst() {
+    quickAddToggle.forceActiveFocus()
+    return true
+  }
+
+  function focusLast() {
+    return focusFirst()
+  }
+
+  function focusNext(direction) {
+    return false
+  }
+
   onActiveChanged: if (!active) {
     cancelQuickAdd()
     editingTimer = false
@@ -135,6 +152,11 @@ Item {
   property string editEndText: ""
   // Validation message for the session times; shown in the form.
   property string editError: ""
+  // Which time field editError is about ("start" or "end"), so the field
+  // carries the message as its accessible description.
+  readonly property string editErrorField: editError === "" ? ""
+    : /^(Start|The start)/.test(editError) ? "start"
+    : /^(End|The end)/.test(editError) ? "end" : ""
   // A whole-task edit that's been saved but not yet seen in a tasks
   // refresh: {oldKey, newTask, projectId, projectName, clientName}. The
   // row comes back under a new key, and
@@ -938,6 +960,9 @@ Item {
             onActiveFocusChanged: if (activeFocus) Qt.callLater(function() { editStartField.selectAll() })
             width: editEndField.visible ? (parent.width - parent.spacing) / 2 : parent.width
             placeholderText: "Start (9:05 AM)"
+            Accessible.name: "Start"
+            // The error below is read with the field it's about.
+            Accessible.description: root.editErrorField === "start" ? root.editError : ""
             foreground: root.theme.foreground
             font.family: root.theme.fontFamily
             onTextChanged: root.editStartText = text
@@ -952,6 +977,8 @@ Item {
             visible: root.editMode === "session" && root.editTarget !== null && !!root.editTarget.entry.endTime
             width: (parent.width - parent.spacing) / 2
             placeholderText: "End (9:40 AM)"
+            Accessible.name: "End"
+            Accessible.description: root.editErrorField === "end" ? root.editError : ""
             foreground: root.theme.foreground
             font.family: root.theme.fontFamily
             onTextChanged: root.editEndText = text
@@ -985,6 +1012,9 @@ Item {
           font.family: root.theme.fontFamily
           font.pixelSize: Style.font.bodySmall
           wrapMode: Text.Wrap
+          // An error is announced when it appears; a hint is plain text.
+          Accessible.role: root.editError !== "" ? Accessible.AlertMessage : Accessible.StaticText
+          Accessible.name: text
         }
 
         NotchButton {
@@ -1041,19 +1071,16 @@ Item {
         // see quickAdding's own comment. Assigning a real
         // client/project happens after the fact via the edit form
         // near the hero, not up front here.
-        PanelActionButton {
+        // A NotchButton, so Tab reaches it with the panel's 0.55 ring.
+        NotchButton {
           id: quickAddToggle
+          theme: root.theme
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
           iconText: root.quickAdding ? "󰅖" : "󰐕"
-          fontFamily: root.theme.fontFamily
-          foreground: root.theme.foreground
+          iconSize: root.theme.fontTitle
+          accessibleName: root.quickAdding ? "Cancel quick add" : "Add timer"
           tooltipText: root.quickAdding ? "Cancel" : "Add timer (n)"
-          bordered: true
-          hitSize: root.theme.target
-          Accessible.role: Accessible.Button
-          Accessible.name: root.quickAdding ? "Cancel quick add" : "Add timer"
-          Accessible.onPressAction: root.quickAdding ? root.cancelQuickAdd() : root.openQuickAdd()
           onClicked: root.quickAdding ? root.cancelQuickAdd() : root.openQuickAdd()
         }
       }

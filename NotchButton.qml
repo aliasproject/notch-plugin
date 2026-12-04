@@ -10,6 +10,9 @@ import qs.Ui
 //   NotchButton { theme: shell.theme; iconText: "󰆍"; text: "Open notch"; hint: "o"
 //                 accessibleName: "Open notch"; onClicked: shell.openTui() }
 //
+// Children declared inside an instance draw over the surface, for a button
+// with its own content (the hero's labels, a tab's underline).
+//
 // It doesn't take focus when clicked: the panel's keys go to the shell's key
 // catcher, and a button holding focus would swallow them. Tab reaches it
 // inside a form (where the key catcher is blocked), and Enter or Space then
@@ -22,6 +25,8 @@ FocusScope {
   property string text: ""
   property string iconText: ""
   property string hint: ""
+  // A dim caption before the text (a tab's number key).
+  property string prefix: ""
   // What a screen reader says. Defaults to the text; an icon-only button
   // must set it.
   property string accessibleName: text
@@ -62,13 +67,20 @@ FocusScope {
   property bool hasCursor: false
   readonly property bool showFocus: (activeFocus || hasCursor) && enabled
 
+  // Off for a button whose disabled state is still content worth reading
+  // at full strength (the hero's labels while idle).
+  property bool dimWhenDisabled: true
+
   activeFocusOnTab: enabled
-  opacity: enabled ? 1 : theme.disabledOpacity
+  opacity: enabled || !dimWhenDisabled ? 1 : theme.disabledOpacity
 
   implicitWidth: Math.max(minWidth, content.implicitWidth + (text !== "" ? Style.spacing.xxl * 2 : 0))
   implicitHeight: Math.max(minHeight, content.implicitHeight + Style.spacing.controlPaddingY * 2)
 
-  Accessible.role: checkable ? Accessible.CheckBox : Accessible.Button
+  // A tab sets Accessible.PageTab.
+  property int accessibleRole: checkable ? Accessible.CheckBox : Accessible.Button
+
+  Accessible.role: root.accessibleRole
   Accessible.name: root.accessibleName
   Accessible.description: root.accessibleDescription !== "" ? root.accessibleDescription : root.tooltipText
   Accessible.checkable: root.checkable
@@ -110,6 +122,17 @@ FocusScope {
     anchors.left: root.leftAlign ? parent.left : undefined
     anchors.leftMargin: root.leftAlign ? Style.spacing.xxl : 0
     anchors.horizontalCenter: root.leftAlign ? undefined : parent.horizontalCenter
+
+    Text {
+      visible: root.prefix !== ""
+      textFormat: Text.PlainText
+      text: root.prefix
+      color: root.theme.dim
+      font.family: root.theme.fontFamily
+      font.pixelSize: root.theme.fontCaption
+      anchors.verticalCenter: parent.verticalCenter
+      Accessible.ignored: true
+    }
 
     Text {
       visible: root.iconText !== ""

@@ -12,18 +12,18 @@ A bar widget for aliasOS and Omarchy that shows your running [notch](https://git
 
 - **In the panel** (440 px wide):
   - **Hero:** a stop or resume button, TRACKING or NOT TRACKING, the task, client › project, the elapsed time and, with a client rate, what it has earned so far. Click the task to edit the running timer.
-  - **Stats:** today, this week and unbilled (unbilled needs notch v0.11.0).
+  - **Stats:** today, this week and unbilled (unbilled needs notch v0.11.0). Today and this week tick with the running timer. Unbilled counts finished entries only, as the CLI and the TUI do; the running timer joins it when it stops.
   - **Tabs:** Timers (`1`), Clients (`2`) and Reports (`3`). Clients and Reports are being built (ALI-2621 and ALI-2622) and show disabled until then.
   - **Timers:** your recent tasks. Start or stop one with a click, or expand it to see its sessions. Quick add: type a task name and press Enter; it starts under Uncategorized, and you can assign a client and project afterwards. Edit the running timer, a whole task or a single session, and delete a task, a session or the running timer, with confirmation.
   - **Footer:** Open notch (`o`) opens the full TUI, and `?` shows every key.
-- **Keyboard:** `1` `2` `3` switch tabs, `?` shows the keys, Space stops or resumes, `s` stops, `o` opens notch, Esc closes. In Timers, the arrow keys move and expand, Enter starts or stops the selected row, `n` quick adds, `e` edits, and `x` or Delete deletes.
+- **Keyboard:** Tab and Shift+Tab move through the panel's controls (past the last, Tab moves to the bar's next panel), `1` `2` `3` switch tabs, `?` shows the keys, Space stops or resumes, `s` stops, `o` opens notch, Esc closes. In Timers, the arrow keys move and expand, Enter starts or stops the selected row, `n` quick adds, `e` edits, and `x` or Delete deletes.
 - **Accessibility:** every control is a real button with a 44 px target and a name for screen readers, and keyboard focus shows a ring at 0.55 alpha (4.98:1 on Night City).
 
 The widget has no daemon of its own. Every action is a one-shot `notch` CLI call: `version`, `status`, `tasks`, `summary`, `entries`, `projects` and `clients` (with `-json`) to read, and `start`, `stop`, `edit` and `delete` to write. It also runs `notch watch` to pick up changes you make in the TUI right away.
 
 ## Requirements
 
-- `notch` on your `PATH`. The panel asks `notch version` once and hides what your notch can't do, instead of running a command that fails:
+- `notch` on your `PATH`. The panel asks `notch version` each time it opens and hides what your notch can't do, instead of running a command that fails:
   - **v0.10.0:** the stats, a task's sessions, delete, and editing a whole task or a session's times.
   - **v0.11.0:** unbilled, the running timer's cost, and the Clients and Reports tabs once they land.
   - Run `notch upgrade` to get them.
@@ -100,6 +100,10 @@ The shell builds all three tab bodies once and keeps them, showing the current o
   - `keyActivate()` for Enter and Space. Return false when nothing is selected, and the shell stops or resumes the timer.
   - `keyDelete()` for `x`, Delete and Backspace. Return false when nothing is selected.
   - `keyText(text)` for any other key. Return true if the tab used it. The shell keeps `1` `2` `3`, `?`, `s` and `o`.
+  - `focusFirst()` and `focusLast()` when Tab or Shift+Tab reaches the body: focus the first or last control there and return true, or return false when nothing in the body takes Tab focus (the shell skips it).
+  - `focusNext(direction)` for Tab (1) or Shift+Tab (-1) while focus is inside the body: move it and return true, or return false to leave the body. The rows aren't on the Tab path; the arrow keys move through them.
+
+Tab order: the hero's button, the hero's edit area (while running), the available tabs, the active tab's body, Open notch, then `?`. Past either end, Tab moves to the bar's next or previous panel, the key's job before the panel had controls on the Tab path. The arrow keys hand focus back to the panel so the list's cursor gets them.
 
 The Timers tab also gives the shell `resumeTask`, the task the hero resumes.
 
@@ -108,7 +112,7 @@ The Timers tab also gives the shell `resumeTask`, the task the hero resumes.
 What `shell` offers a tab body:
 
 - **Status:** `running`, `statusTask`, `statusProjectId`, `statusProjectName`, `statusClientName`, `statusEntryId`, `statusNotes`, `startTimeMs`, `elapsedSeconds`, `nowMs` (ticks every second while running) and `notchAvailable`.
-- **Totals:** `todaySeconds`, `weekSeconds`, `unbilled`, `runningRate` and `runningCost`, live while running.
+- **Totals:** `todaySeconds` and `weekSeconds`, live while running, and held at their last values when the running timer stops until the summary that counts it lands. `unbilled` is finished entries only, from `summary -json`. `runningRate` and `runningCost` are the running timer's.
 - **Catalog:** `allClients` (`clients -json`, with `hourlyRate`, `monthSeconds`, `monthEarned` and `unbilled` on v0.11.0) and `allProjects` (`projects -json`). `refreshCatalog()` reloads both.
 - **Version:** `version` and `features` (see below).
 - **Writes:** `runAction(argv)` runs one notch write, shows its error under the stats, and refreshes everything after it. `startTask(projectId, task, notes)`, `startTaskByName(client, project, task, notes)` and `stopTimer()` are shortcuts for it.
@@ -138,7 +142,7 @@ A tab reads anything else, such as `notch report -json` or `notch entries --from
 
 A notch older than v0.9.0 doesn't answer `version` (an unknown subcommand falls through to the TUI and exits 1), so every flag is off; a local `dev` build has them all. notch's README "Scripting" section documents each command's JSON.
 
-`Model.js` helpers for tab bodies: `parseVersion`, `versionAtLeast`, `features`, `parseSummary`, `parseTasks`, `parseEntries`, `parseClients`, `parseProjects`, `clientRate`, `earnedFor`, `formatMoney`, `formatSeconds`, `formatSessionLabel`, `formatClockTime`, `parseClockTime`, `toRfc3339`, `startOfDayMs`, `startOfWeekMs`, `billingLabel`, `contrastRatio`, `readable` and `tabs`. Add new parsing there with a test in `test/model.test.js`.
+`Model.js` helpers for tab bodies: `parseVersion`, `versionAtLeast`, `features`, `parseSummary`, `parseTasks`, `parseEntries`, `parseClients`, `parseProjects`, `clientRate`, `earnedFor`, `formatMoney`, `formatSeconds`, `formatSessionLabel`, `formatClockTime`, `parseClockTime`, `toRfc3339`, `startOfDayMs`, `startOfWeekMs`, `billingLabel`, `contrastRatio`, `readable`, `tabs` and `nextFocusStop`. Add new parsing there with a test in `test/model.test.js`.
 
 ## License
 
