@@ -50,7 +50,18 @@ test("checkReportRange uses the TUI's checks and messages", () => {
 test("reportRangeArgs: a preset is --range, custom is the dates given", () => {
   assert.deepEqual([...Model.reportRangeArgs("week", "x", "y")], ["--range", "week"])
   assert.deepEqual([...Model.reportRangeArgs("custom", "2026-12-01", "")], ["--from", "2026-12-01"])
-  assert.deepEqual([...Model.reportRangeArgs("custom", "", "")], [])
+})
+
+// The CLI reads no range as this month; the TUI reads a blank custom
+// range as all time, so the panel asks for all time by name.
+test("reportRangeArgs: custom with both dates blank is all time", () => {
+  assert.deepEqual([...Model.reportRangeArgs("custom", "", "")], ["--range", "all"])
+})
+
+test("reportExportArgs: the shown range as dates, or all time when it has none", () => {
+  assert.deepEqual([...Model.reportExportArgs("2026-12-01", "2026-12-05")], ["--from", "2026-12-01", "--to", "2026-12-05"])
+  assert.deepEqual([...Model.reportExportArgs("", "2026-12-05")], ["--to", "2026-12-05"])
+  assert.deepEqual([...Model.reportExportArgs("", "")], ["--range", "all"])
 })
 
 test("counts and durations", () => {
@@ -93,6 +104,23 @@ test("reportChartBars: day letters for a week, then weeks when days don't fit", 
   assert.equal(weeks[0].seconds, 6 * 3600)
   assert.equal(weeks.reduce((s, b) => s + b.seconds, 0), 31 * 3600)
   assert.equal(Model.reportChartBars([], 60, "").length, 0)
+})
+
+// The gap between bars is Style.spacing.md pixels, not one character:
+// when it's wider, fewer bars fit, so neighbouring labels never overlap.
+test("reportChartBars counts the real gap between bars", () => {
+  const month = []
+  for (let d = 1; d <= 31; d++) month.push({ date: "2026-12-" + String(d).padStart(2, "0"), seconds: 3600 })
+  // Five weeks fit 40 characters with one-character gaps...
+  assert.equal(Model.reportChartBars(month, 40, "", 1).length, 5)
+  // ...but not with four-character gaps (5 × 6 + 4 × 4 = 46): one month.
+  const wide = Model.reportChartBars(month, 40, "", 4)
+  assert.equal(wide.length, 1)
+  assert.equal(wide[0].label, "Dec")
+  // Whatever is kept fits: bars × slot + gaps ≤ width.
+  const tight = Model.reportChartBars(month, 20, "", 1.5)
+  const slot = Math.max(...tight.map((b) => Math.max(b.label.length, Model.hoursLabel(b.seconds).length)))
+  assert.ok(tight.length * slot + (tight.length - 1) * 1.5 <= 20)
 })
 
 test("exportName names the file for its range, like the TUI", () => {

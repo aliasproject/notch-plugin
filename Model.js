@@ -711,6 +711,14 @@ function checkReportRange(from, to) {
 // The notch report arguments for a preset or a custom range.
 function reportRangeArgs(preset, from, to) {
   if (preset !== "custom") return ["--range", preset]
+  return reportExportArgs(from, to)
+}
+
+// The dates given as --from/--to. Both blank is all time, as in the TUI:
+// it's asked for by name, since `notch report` with no range reads this
+// month.
+function reportExportArgs(from, to) {
+  if (!from && !to) return ["--range", "all"]
   var args = []
   if (from) args.push("--from", from)
   if (to) args.push("--to", to)
@@ -789,11 +797,13 @@ var _dayLetters = ["S", "M", "T", "W", "T", "F", "S"]
 // The TUI's chartBars for the panel: one bar a day when they fit, else
 // one a week, a month or a year, keeping the latest bars when even years
 // don't fit. Fit is counted in characters: a slot holds the wider of its
-// label and its hours label, plus a gap; maxChars is the chart's width in
-// characters. A week or less is labelled with the day's letter ("M"), as
+// label and its hours label; maxChars is the chart's width and gapChars
+// the space between bars (Style.spacing.md), both in characters and either
+// fractional (default gap: one character). A week or less is labelled with the day's letter ("M"), as
 // on the board. Each bar: {label, name (spoken), seconds, today}.
-function reportChartBars(days, maxChars, today) {
+function reportChartBars(days, maxChars, today, gapChars) {
   days = days || []
+  var gap = gapChars === undefined || gapChars === null ? 1 : Math.max(0, Number(gapChars) || 0)
   if (days.length === 0) return []
   var dates = days.map(function(d) { return _parseDate(d.date) })
   if (dates.some(function(d) { return !d })) return []
@@ -817,7 +827,7 @@ function reportChartBars(days, maxChars, today) {
       label: function(d) { return String(d.getFullYear()) },
       name: function(d) { return String(d.getFullYear()) } }
   ]
-  var bars = [], minSlot = 1
+  var bars = [], slot = 1
   for (var l = 0; l < levels.length; l++) {
     var lv = levels[l]
     bars = []
@@ -832,13 +842,12 @@ function reportChartBars(days, maxChars, today) {
       b.seconds += days[i].seconds
       b.today = b.today || days[i].date === today
     }
-    minSlot = 1
+    slot = 1
     for (var j = 0; j < bars.length; j++)
-      minSlot = Math.max(minSlot, bars[j].label.length, hoursLabel(bars[j].seconds).length)
-    minSlot++
-    if (bars.length * minSlot <= maxChars) break
+      slot = Math.max(slot, bars[j].label.length, hoursLabel(bars[j].seconds).length)
+    if (bars.length * slot + (bars.length - 1) * gap <= maxChars) break
   }
-  var n = Math.max(1, Math.floor(maxChars / minSlot))
+  var n = Math.max(1, Math.floor((maxChars + gap) / (slot + gap)))
   if (bars.length > n) bars = bars.slice(bars.length - n)
   return bars
 }

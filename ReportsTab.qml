@@ -63,7 +63,8 @@ Item {
   property bool exportFailed: false
 
   readonly property var chartBars: report
-    ? Model.reportChartBars(Model.reportChartDays(report.days, preset), Math.max(1, Math.floor(chart.width / Math.max(1, charMetrics.charWidth))), todayIso)
+    ? Model.reportChartBars(Model.reportChartDays(report.days, preset), Math.max(1, chart.width / Math.max(1, charMetrics.charWidth)), todayIso,
+        chart.spacing / Math.max(1, charMetrics.charWidth))
     : []
   readonly property real chartMaxSeconds: chartBars.reduce(function(m, b) { return Math.max(m, b.seconds) }, 0)
   readonly property real clientMaxSeconds: report
@@ -211,9 +212,7 @@ Item {
     var home = Quickshell.env("HOME") || ""
     var dirs = Model.exportDirs(Quickshell.env("XDG_DOWNLOAD_DIR") || "", userDirs.loaded ? userDirs.text() : "", home)
     // The range shown, as dates, so the file holds what the tab shows.
-    var args = []
-    if (report.from) args.push("--from", report.from)
-    if (report.to) args.push("--to", report.to)
+    var args = Model.reportExportArgs(report.from, report.to)
     exportProc.count = report.entries
     exportProc.command = ["bash", "-c", exportScript, "notch-export",
       Model.exportName(report.from, report.to)].concat(dirs, ["--"], args)
@@ -275,6 +274,9 @@ exit 1
         root.report = parsed
         root.loadError = ""
       } else {
+        // The last report was for another range: drop it, so the chips
+        // and the export never stand for numbers they didn't load.
+        root.report = null
         root.loadError = String(reportErr.text || "").trim() || "notch report didn't answer"
       }
       if (root.reloadPending) {
@@ -758,7 +760,8 @@ exit 1
         font.family: root.theme.fontFamily
         font.pixelSize: root.theme.fontSmall
         wrapMode: Text.WrapAnywhere
-        Accessible.role: root.exportFailed ? Accessible.AlertMessage : Accessible.StaticText
+        // Both outcomes are announced: where the file went matters too.
+        Accessible.role: Accessible.AlertMessage
         Accessible.name: text
       }
     }
