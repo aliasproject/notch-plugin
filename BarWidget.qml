@@ -136,6 +136,9 @@ Panel {
   property int currentTab: 0
   readonly property var tabItems: [timersTab, clientsTab, reportsTab]
   readonly property var activeTab: tabItems[currentTab]
+  // The active tab's editor fills the panel (its takesPanel): the tab row
+  // and the footer hide until it closes.
+  readonly property bool panelTaken: activeTab ? activeTab.takesPanel === true : false
 
   // A tab is offered only when its body is ready and this notch can feed
   // it; otherwise it shows disabled.
@@ -791,7 +794,8 @@ Panel {
         anchors.fill: parent
 
         readonly property int gap: Style.spacing.panelGap
-        readonly property real naturalHeight: header.implicitHeight + gap + tabStack.height + gap + footer.height
+        readonly property real naturalHeight: header.implicitHeight + gap + tabStack.height
+          + (footer.visible ? gap + footer.height : 0)
 
         // ---------- header: hero, stats, error, tabs ----------
         Column {
@@ -1039,10 +1043,12 @@ Panel {
           // Tabs: 1 Timers, 2 Clients, 3 Reports. The active one is bold
           // with an accent underline; one that isn't ready, or that this
           // notch can't feed, is disabled.
+          // Hidden while the tab's editor fills the panel (takesPanel).
           Item {
             id: tabBar
+            visible: !root.panelTaken
             width: parent.width
-            height: root.theme.target
+            height: visible ? root.theme.target : 0
 
             Rectangle {
               anchors.left: parent.left
@@ -1101,7 +1107,7 @@ Panel {
           anchors.top: header.bottom
           anchors.topMargin: frame.gap
           anchors.bottom: footer.top
-          anchors.bottomMargin: frame.gap
+          anchors.bottomMargin: footer.visible ? frame.gap : 0
           clip: true
           contentWidth: width
           contentHeight: tabStack.height
@@ -1145,12 +1151,14 @@ Panel {
         }
 
         // ---------- footer: Open notch and the keys sheet ----------
+        // Hidden, like the tab row, while the tab's editor fills the panel.
         Item {
           id: footer
+          visible: !root.panelTaken
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: parent.bottom
-          height: Style.spacing.xxl + root.theme.target
+          height: visible ? Style.spacing.xxl + root.theme.target : 0
 
           Rectangle {
             anchors.left: parent.left
