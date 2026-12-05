@@ -271,7 +271,7 @@ Item {
   // only checked against the plain background, so where one misses 4.5:1
   // on the tile the full text colour takes its place (Osaka Jade's dim is
   // 4.49:1 there, its accent 4.33:1).
-  readonly property color _tileFlat: Model.over(Qt.rgba(theme.tile.r, theme.tile.g, theme.tile.b, 1), theme.tile.a, theme.background)
+  readonly property var _tileFlat: Model.over(Qt.rgba(theme.tile.r, theme.tile.g, theme.tile.b, 1), theme.tile.a, theme.background)
   function ink(c, onTile) {
     return onTile ? Model.readable([c, theme.text], _tileFlat, 4.5) : c
   }
