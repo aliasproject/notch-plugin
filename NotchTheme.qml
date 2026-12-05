@@ -38,6 +38,10 @@ QtObject {
   readonly property int target: Math.max(Style.spacing.touchTarget, Style.space(44))
   // size.panel-hero-button: the hero's stop/resume button.
   readonly property int heroButton: Style.space(52)
+  // The Reports tab's hours-by-day chart height and a client row's hours
+  // bar, from the RdBarReports board (64 and 4). Not in tokens.json yet.
+  readonly property int chartHeight: Style.space(64)
+  readonly property int meterHeight: Style.spacing.sm
   // radius.panel: square, like the rest of the shell.
   readonly property int radius: 0
 
