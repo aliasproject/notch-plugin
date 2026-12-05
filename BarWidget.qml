@@ -333,8 +333,17 @@ Panel {
 
   // Back to the panel's key holder after an editor or overlay closes, so
   // the panel's keys work again.
+  // Focus back after a confirm or a field closes. While a tab's editor
+  // fills the panel (takesPanel) it holds the keys and the key catcher is
+  // blocked, so focus goes back into the editor (its focusEditor) instead:
+  // on the catcher, Esc and Tab would do nothing.
   function restoreFocus() {
-    Qt.callLater(function() { if (root.opened) panelKeys.forceActiveFocus() })
+    Qt.callLater(function() {
+      if (!root.opened) return
+      var tab = root.activeTab
+      if (tab && tab.takesPanel === true && typeof tab.focusEditor === "function" && tab.focusEditor()) return
+      panelKeys.forceActiveFocus()
+    })
   }
 
   // Scroll the tab body so item (a row inside it) is in view.
