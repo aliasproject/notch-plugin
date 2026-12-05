@@ -118,7 +118,7 @@ What `shell` offers a tab body:
 - **Catalog:** `allClients` (`clients -json`, with `hourlyRate`, `monthSeconds`, `monthEarned` and `unbilled` on v0.11.0) and `allProjects` (`projects -json`). `refreshCatalog()` reloads both.
 - **Version:** `version` and `features` (see below).
 - **Writes:** `runAction(argv)` runs one notch write, shows its error under the stats, and refreshes everything after it. `startTask(projectId, task, notes)`, `startTaskByName(client, project, task, notes)` and `stopTimer()` are shortcuts for it.
-- **Confirm:** `requestConfirm(message, confirmText, argv)` shows the confirm, with Cancel selected, and runs `argv` once confirmed.
+- **Confirm:** `requestConfirm(message, confirmText, argv, title)` shows the confirm, a title such as "Delete this entry?" (optional) over the message, with Keep it selected, and runs `argv` once confirmed.
 - **Signals:** `statusLanded()` after each status read, `refreshed()` after a write here or elsewhere (re-read what the tab shows), and `actionFailed()`.
 - **Other:** `restoreFocus()` after an editor closes, `ensureVisible(item)` to scroll a row into view, `selectTab(i)` and `openTui()`.
 
