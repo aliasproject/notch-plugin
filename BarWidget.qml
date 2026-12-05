@@ -253,12 +253,13 @@ Panel {
     else if (resumeTask) startTask(resumeTask.projectId, resumeTask.task)
   }
 
-  // Cancel is pre-selected: these delete tracked time, so a reflexive
-  // Enter shouldn't be what does it.
-  function requestConfirm(message, confirmText, cmd) {
+  // Keep it is pre-selected: these delete tracked time, so a reflexive
+  // Enter shouldn't be what does it. title is optional ("Delete this
+  // entry?").
+  function requestConfirm(message, confirmText, cmd, title) {
     helpOpen = false
     confirmDialog.selectedIndex = 0
-    pendingConfirm = { message: message, confirmText: confirmText, cmd: cmd }
+    pendingConfirm = { title: title || "", message: message, confirmText: confirmText, cmd: cmd }
     Qt.callLater(function() { overlayKeys.forceActiveFocus() })
   }
 
@@ -1317,6 +1318,7 @@ Panel {
         z: 10
         theme: root.theme
         opened: root.confirmOpen
+        title: root.pendingConfirm ? root.pendingConfirm.title : ""
         message: root.pendingConfirm ? root.pendingConfirm.message : ""
         confirmText: root.pendingConfirm ? root.pendingConfirm.confirmText : "Delete"
         onCanceled: root.closeConfirm()
