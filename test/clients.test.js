@@ -60,9 +60,12 @@ test("catalogNameError: required, then taken exactly as typed", () => {
 })
 
 test("catalogWriteError maps notch's name clashes to the name field", () => {
-  assert.deepEqual({ ...Model.catalogWriteError("notch: a client with that name already exists") },
+  // What notch prints (cli_catalog.go exitClientSave, exitProjectSave).
+  assert.deepEqual({ ...Model.catalogWriteError('error: a client named "Acme" already exists\n') },
     { field: "name", message: "A client with that name already exists." })
-  assert.deepEqual({ ...Model.catalogWriteError("Error: that client already has a project with that name") },
+  assert.deepEqual({ ...Model.catalogWriteError('error: Harbor & Pine already has a project named "Booking app"\n') },
     { field: "name", message: "That client already has a project with that name." })
+  // A name that merely contains the words isn't a clash.
+  assert.equal(Model.catalogWriteError('error saving client: disk full'), null)
   assert.equal(Model.catalogWriteError("database is locked"), null)
 })

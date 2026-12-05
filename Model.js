@@ -703,8 +703,10 @@ function catalogNameError(name, taken, takenMessage) {
 // that only notch saw (another client added meanwhile) shows on the name
 // field: {field: "name", message} or null.
 function catalogWriteError(stderr) {
-  var s = String(stderr || "").toLowerCase()
-  if (s.indexOf("a client with that name already exists") >= 0) return { field: "name", message: clientErrors.clientTaken }
-  if (s.indexOf("that client already has a project with that name") >= 0) return { field: "name", message: clientErrors.projectTaken }
+  // notch's own lines: `a client named "X" already exists` and
+  // `<client> already has a project named "X"` (cli_catalog.go).
+  var s = String(stderr || "")
+  if (/(^|\n)error: a client named ".*" already exists\s*$/m.test(s)) return { field: "name", message: clientErrors.clientTaken }
+  if (/(^|\n)error: .* already has a project named ".*"\s*$/m.test(s)) return { field: "name", message: clientErrors.projectTaken }
   return null
 }

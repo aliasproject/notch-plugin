@@ -258,6 +258,24 @@ Item {
     _openEditor("project", project, clientById(project.clientId), project.name, "")
   }
 
+  // The shell's restoreFocus while the form is open (a delete confirm
+  // over it closed): back to Delete, which opened it, else the name.
+  function focusEditor() {
+    if (editorKind === "") return false
+    if (deleteButton.visible) deleteButton.forceActiveFocus()
+    else nameField.focusField()
+    return true
+  }
+
+  // A text colour on the expanded client's tile: dim and accentText are
+  // only checked against the plain background, so where one misses 4.5:1
+  // on the tile the full text colour takes its place (Osaka Jade's dim is
+  // 4.49:1 there, its accent 4.33:1).
+  readonly property color _tileFlat: Model.over(Qt.rgba(theme.tile.r, theme.tile.g, theme.tile.b, 1), theme.tile.a, theme.background)
+  function ink(c, onTile) {
+    return onTile ? Model.readable([c, theme.text], _tileFlat, 4.5) : c
+  }
+
   function closeEditor() {
     if (editorKind === "") return
     editorKind = ""
@@ -477,7 +495,7 @@ Item {
             text: row.isClient
               ? Model.clientMeta(row.client.hourlyRate, root.rows[root.rowIndexOf(row.client.id)].projects.length)
               : ""
-            color: root.theme.dim
+            color: root.ink(root.theme.dim, row.expanded)
             font.family: root.theme.fontFamily
             font.pixelSize: root.theme.fontCaption
             elide: Text.ElideRight
@@ -519,7 +537,7 @@ Item {
                     return root.fitsCaption(s + " unbilled", clientNumbers.maxWidth)
                   }) + " unbilled"
                 : "— unbilled"
-            color: clientNumbers.unbilledAmount > 0 ? root.theme.accentText : root.theme.dim
+            color: root.ink(clientNumbers.unbilledAmount > 0 ? root.theme.accentText : root.theme.dim, row.expanded)
             font.family: root.theme.fontFamily
             font.pixelSize: root.theme.fontCaption
             Accessible.ignored: true
