@@ -13,10 +13,11 @@ A bar widget for aliasOS and Omarchy that shows your running [notch](https://git
 - **In the panel** (440 px wide):
   - **Hero:** a stop or resume button, TRACKING or NOT TRACKING, the task, client › project, the elapsed time and, with a client rate, what it has earned so far. Click the task to edit the running timer.
   - **Stats:** today, this week and unbilled (unbilled needs notch v0.11.0). Today and this week tick with the running timer. Unbilled counts finished entries only, as the CLI and the TUI do; the running timer joins it when it stops.
-  - **Tabs:** Timers (`1`), Clients (`2`) and Reports (`3`). Clients and Reports are being built (ALI-2621 and ALI-2622) and show disabled until then.
+  - **Tabs:** Timers (`1`), Clients (`2`) and Reports (`3`). Reports is being built (ALI-2622) and shows disabled until then.
+  - **Clients** (notch v0.11.0): every client with its rate, project count, this month's hours and everything still unbilled from any month (it adds up to UNBILLED). + Client adds one. Expand a client to see its projects, each with a start button and rename, plus + Add project. Edit client changes the name and hourly rate (a new rate changes past earnings too) or deletes the client, with confirmation; a project's form renames or deletes it.
   - **Timers:** your recent tasks. Start or stop one with a click, or expand it to see its sessions. Quick add: type a task name and press Enter; it starts under Uncategorized, and you can assign a client and project afterwards. Edit the running timer, a whole task or a single session, and delete a task, a session or the running timer, with confirmation.
   - **Footer:** Open notch (`o`) opens the full TUI, and `?` shows every key.
-- **Keyboard:** Tab and Shift+Tab move through the panel's controls (past the last, Tab moves to the bar's next panel), `1` `2` `3` switch tabs, `?` shows the keys, Space stops or resumes, `s` stops, `o` opens notch, Esc closes. In Timers, the arrow keys move and expand, Enter starts or stops the selected row, `n` quick adds, `e` edits, and `x` or Delete deletes.
+- **Keyboard:** Tab and Shift+Tab move through the panel's controls (past the last, Tab moves to the bar's next panel), `1` `2` `3` switch tabs, `?` shows the keys, Space stops or resumes, `s` stops, `o` opens notch, Esc closes. In Timers, the arrow keys move and expand, Enter starts or stops the selected row, `n` quick adds, `e` edits, and `x` or Delete deletes. In Clients, the arrow keys move, → and ← show and hide a client's projects, Enter shows the projects or starts the selected project, `n` adds a client, `a` adds a project, `e` edits, and `x` or Delete deletes. Esc leaves a form.
 - **Accessibility:** every control is a real button with a 44 px target and a name for screen readers, and keyboard focus shows a ring of at least 3:1 against the background and every fill, in any theme: 0.55 alpha or more, raised per theme at runtime.
 
 The widget has no daemon of its own. Every action is a one-shot `notch` CLI call: `version`, `status`, `tasks`, `summary`, `entries`, `projects` and `clients` (with `-json`) to read, and `start`, `stop`, `edit` and `delete` to write. It also runs `notch watch` to pick up changes you make in the TUI right away.
@@ -72,7 +73,7 @@ The panel is split so each tab can be built on its own. Every file sits in the p
 | --- | --- |
 | `BarWidget.qml` | The entry point: the bar chip and the panel's shell (hero, stats, tab row, footer, keys sheet, confirm), plus the data every tab shares. |
 | `TimersTab.qml` | The Timers tab body. ALI-2620 redesigns it. |
-| `ClientsTab.qml` | The Clients tab body, a placeholder until ALI-2621. |
+| `ClientsTab.qml` | The Clients tab body: clients and their projects, and the client and project forms (ALI-2621). Its `Model.js` helpers are in the "Clients tab" section, tested in `test/clients.test.js`; the compact money helpers (`fitMoney`, `fitRate`, `compactMoney`) in `test/money.test.js`. |
 | `ReportsTab.qml` | The Reports tab body, a placeholder until ALI-2622. |
 | `NotchTheme.qml` | Colours and sizes, one instance passed down as `theme`. Sizes cite notch's `design/tokens.json`. |
 | `NotchButton.qml` | The one button: 44 px target, accessible name, focus ring, variants `plain`, `bordered`, `primary` and `danger`, an optional key hint. |
