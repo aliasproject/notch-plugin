@@ -210,6 +210,46 @@ function formatMoney(amount) {
   return (neg ? "-$" : "$") + digits + "." + (frac < 10 ? "0" : "") + frac
 }
 
+// ---------- Compact money ----------
+
+// The TUI's rules for an amount in a tight spot (notch
+// internal/ui/views/money.go), so the panel shows amounts as the Clients
+// and Reports tabs there do: never cut an amount; try "$123,456.78", then
+// without the cents, "$123,457", then compact, "$123k" or "$1.2M". fits(s)
+// says whether s fits (a TextMetrics width check in QML).
+function wholeMoney(amount) {
+  return formatMoney(Math.round(Number(amount) || 0)).replace(/\.00$/, "")
+}
+
+// "$950", "$124k", "$1.2M", "$12M".
+function compactMoney(amount) {
+  var x = Number(amount)
+  if (!isFinite(x)) x = 0
+  var sign = ""
+  if (x < 0) { sign = "-"; x = -x }
+  if (Math.round(x) < 1000) return sign + "$" + x.toFixed(0)
+  if (Math.round(x / 1000) < 1000) return sign + "$" + (x / 1000).toFixed(0) + "k"
+  if (x < 9.95e6) return sign + "$" + (x / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
+  return sign + "$" + (x / 1e6).toFixed(0) + "M"
+}
+
+function fitMoney(amount, fits) {
+  var tries = [formatMoney(amount), wholeMoney(amount)]
+  for (var i = 0; i < tries.length; i++) if (!fits || fits(tries[i])) return tries[i]
+  return compactMoney(amount)
+}
+
+// "$120/h", "$92.50/h".
+function formatRate(rate) {
+  return formatMoney(rate).replace(/\.00$/, "") + "/h"
+}
+
+function fitRate(rate, fits) {
+  var tries = [formatRate(rate), wholeMoney(rate) + "/h"]
+  for (var i = 0; i < tries.length; i++) if (!fits || fits(tries[i])) return tries[i]
+  return compactMoney(rate) + "/h"
+}
+
 // ---------- Colour ----------
 
 // The theme's green (colors.toml's "green" or "color2"), for the running
@@ -579,4 +619,94 @@ function tabIndexForKey(text) {
     if (tabs[i].key === text) return i
   }
   return -1
+}
+
+// ---------- Clients tab ----------
+
+// The Clients tab's messages: the TUI's (notch internal/ui/views/clients.go
+// and projects.go), so the two say the same thing.
+var clientErrors = {
+  nameRequired: "Enter a name.",
+  rate: "Enter a number, like 95 or 95.50.",
+  clientTaken: "A client with that name already exists.",
+  projectTaken: "That client already has a project with that name."
+}
+
+// Each client with its projects, in the order notch lists them:
+// [{client, projects: [...]}]. Projects whose client isn't listed are
+// left out.
+function clientRows(clients, projects) {
+  var byClient = {}
+  var list = clients || []
+  for (var i = 0; i < list.length; i++) byClient[list[i].id] = []
+  var ps = projects || []
+  for (var j = 0; j < ps.length; j++) {
+    var p = ps[j]
+    if (p && byClient[p.clientId]) byClient[p.clientId].push(p)
+  }
+  return list.map(function(c) { return { client: c, projects: byClient[c.id] } })
+}
+
+// The list's heading: "3 CLIENTS · THIS MONTH" (the hours are this
+// month's; unbilled covers every month and says so on each row).
+function clientsHeading(count) {
+  var n = Number(count) || 0
+  return n + (n === 1 ? " CLIENT" : " CLIENTS") + " · THIS MONTH"
+}
+
+// A client row's second line: "$120/h · 2 projects", "no rate · 1 project".
+function clientMeta(rate, projectCount) {
+  var r = Number(rate) || 0
+  var n = Number(projectCount) || 0
+  return (r > 0 ? formatRate(r) : "no rate") + " · " + n + (n === 1 ? " project" : " projects")
+}
+
+// The rows the keyboard cursor moves through, in the order they're drawn:
+// every client, and under the expanded one its projects and "+ Add
+// project". Each has a key that survives a reload.
+function clientListItems(rows, expandedId) {
+  var out = []
+  for (var i = 0; i < (rows || []).length; i++) {
+    var row = rows[i]
+    out.push({ kind: "client", key: "c:" + row.client.id, client: row.client })
+    if (row.client.id !== expandedId) continue
+    for (var j = 0; j < row.projects.length; j++)
+      out.push({ kind: "project", key: "p:" + row.projects[j].id, client: row.client, project: row.projects[j] })
+    out.push({ kind: "addProject", key: "a:" + row.client.id, client: row.client })
+  }
+  return out
+}
+
+// The rate field: blank is no rate (0), like the TUI; otherwise a plain
+// number from 0 to 1,000,000 (notch's --rate rule), no "$" or "/h".
+// {ok, value} where value is the text to pass to --rate.
+function parseRateInput(text) {
+  var s = String(text === undefined || text === null ? "" : text).trim()
+  if (s === "") return { ok: true, value: "0" }
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(s)) return { ok: false, value: "" }
+  var n = Number(s)
+  if (!isFinite(n) || n > 1000000) return { ok: false, value: "" }
+  return { ok: true, value: String(n) }
+}
+
+// The name field's error, or "": empty, or the same as one of `taken`
+// (the other clients' names, or the client's other projects'). notch's
+// names are unique exactly as typed, after trimming.
+function catalogNameError(name, taken, takenMessage) {
+  var n = String(name || "").trim()
+  if (n === "") return clientErrors.nameRequired
+  for (var i = 0; i < (taken || []).length; i++) if (taken[i] === n) return takenMessage
+  return ""
+}
+
+// A failed write's message (notch's stderr) as a field error, so a clash
+// that only notch saw (another client added meanwhile) shows on the name
+// field: {field: "name", message} or null.
+function catalogWriteError(stderr) {
+  // notch's own lines: `a client named "X" already exists` and
+  // `<client> already has a project named "X"` (cli_catalog.go).
+  var s = String(stderr || "")
+  if (/(^|\n)error: a client named ".*" already exists\s*$/m.test(s)) return { field: "name", message: clientErrors.clientTaken }
+  if (/(^|\n)error: .* already has a project named ".*"\s*$/m.test(s)) return { field: "name", message: clientErrors.projectTaken }
+  return null
 }
