@@ -95,6 +95,7 @@ The shell builds all three tab bodies once and keeps them, showing the current o
   - `ready`: the tab has a real body. A tab that isn't ready shows disabled in the tab row, and so does one whose notch is too old (`shell.features.catalog` for Clients, `shell.features.report` for Reports).
   - `blocksKeys`: an inline editor is open, so the shell stops handling keys and the editor gets them.
   - `takesPanel` (optional): an editor fills the panel, so the shell hides the tab row and the footer until it closes. A tab without it never does.
+  - `focusEditor()` (optional, with `takesPanel`): puts focus back into the open editor, after a confirm over it closes, and returns true. Without it, focus goes to the panel's key catcher, where Esc and Tab do nothing while the editor holds the keys.
   - `shortcuts`: `[{key, label}]` for the keys sheet.
   - `implicitHeight`: the body's height. The shell scrolls it when the panel reaches the screen's height.
 - **Called by the shell:**
