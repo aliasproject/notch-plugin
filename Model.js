@@ -779,7 +779,7 @@ function parseQuickAdd(text) {
 }
 
 // The quick-add hint under the matches: what Enter will do with the text.
-// "↵ start “Pric” as a new task · @ to pick a client", or, with a
+// "↵ start “Pric” as a new task · add @client/project to place it", or, with a
 // placement, where it goes ("in Harbor & Pine › Website rebuild"; a
 // client alone files it under a project of the client's name, as notch
 // does). placement is false on a notch without `@client/project`.
@@ -789,7 +789,7 @@ function quickAddHint(text, placement) {
     return plain === "" ? "" : "↵ start “" + plain + "” as a new task"
   }
   var q = parseQuickAdd(text)
-  if (q.client === "") return q.task === "" ? "" : "↵ start “" + q.task + "” as a new task · @ to pick a client"
+  if (q.client === "") return q.task === "" ? "" : "↵ start “" + q.task + "” as a new task · add @client/project to place it"
   var where = q.client + " › " + (q.project !== "" ? q.project : q.client)
   return "↵ start “" + (q.task !== "" ? q.task : where) + "” in " + where
 }

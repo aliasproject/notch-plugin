@@ -216,6 +216,7 @@ Item {
     var k = t.toLowerCase()
     if (k === "n" || k === "+") { focusQuickAdd(); return true }
     if (k === "e") { editAtCursor(); return true }
+    if (k === "x") return keyDelete()
     if (k === "i" || k === "p") { toggleBillingAtCursor(k === "i" ? "invoiced" : "paid"); return true }
     for (var i = 0; i < Model.timerRanges.length; i++) {
       if (Model.timerRanges[i].key === k && shell.features.entriesRange) { selectRange(Model.timerRanges[i].id); return true }
@@ -279,20 +280,22 @@ Item {
 
   Connections {
     target: root.shell
-    function onRefreshed() {
-      root.loadEntries()
-      root.loadTasks()
-    }
     // The running timer the editor is on stopped or went: its end is
     // only known after a reload, so close rather than save stale times.
     function onStatusLanded() {
       if (root.editingTimer && root.editRunning && !root.editEntryListed
           && (!root.shell.running || root.shell.statusEntryId !== root.editEntry.id)) root.cancelEditTimer()
     }
-    // A confirm closed over the editor: focus back into it (after the
-    // shell's own restoreFocus).
-    function onConfirmOpenChanged() {
-      if (!root.shell.confirmOpen && root.editingTimer) editorRefocus.restart()
+    // The editor's save landed: close on success, else keep it open
+    // with notch's message and what was typed.
+    function onActionFailed() { if (root.editSaving) root.editSaveFailed = true }
+    function onRefreshed() {
+      root.loadEntries()
+      root.loadTasks()
+      if (!root.editSaving || root.shell.actionBusy) return
+      root.editSaving = false
+      if (!root.editSaveFailed) { root.cancelEditTimer(); return }
+      root.editFormError = root.shell.lastError !== "" ? root.shell.lastError : "notch couldn't save the entry."
     }
   }
 
@@ -409,6 +412,28 @@ Item {
   function clearQuickAdd() {
     quickAdd.text = ""
     query = ""
+  }
+
+  // Quick add's keys. With text, ↑ ↓ move through the matches and the
+  // field keeps the keys (Enter starts the match). Empty, ↓ goes to the
+  // list and hands the keys back to the panel, so i, p, e and Delete act
+  // on the rows instead of typing into the field.
+  function quickAddKey(event) {
+    if (event.key === Qt.Key_Down) {
+      if (!searching) shell.restoreFocus()
+      moveCursor(1)
+      event.accepted = true
+    } else if (event.key === Qt.Key_Up) {
+      if (cursorActive && cursorKeys.indexOf(selectedKey) === 0) cursorActive = false
+      else moveCursor(-1)
+      event.accepted = true
+    } else if (event.key === Qt.Key_Escape) {
+      if (cursorActive) cursorActive = false
+      else if (query !== "") clearQuickAdd()
+      else shell.restoreFocus()
+      event.accepted = true
+    } else if (event.key === Qt.Key_Tab) { tabFromField(1); event.accepted = true }
+    else if (event.key === Qt.Key_Backtab) { tabFromField(-1); event.accepted = true }
   }
 
   function isTaskRunning(t) {
@@ -537,6 +562,9 @@ Item {
   property string editStartError: ""
   property string editEndError: ""
   property string editFormError: ""
+  // A save is with notch, and whether it failed.
+  property bool editSaving: false
+  property bool editSaveFailed: false
 
   // The running entry, from the hero (BarWidget.editRunning).
   function openEditTimer() {
@@ -578,6 +606,7 @@ Item {
   }
 
   function cancelEditTimer() {
+    editSaving = false
     editingTimer = false
     editEntry = null
     shell.restoreFocus()
@@ -642,6 +671,7 @@ Item {
     : ""
 
   function submitEdit() {
+    if (editSaving) return
     if (shell.actionBusy) { editFormError = "Still finishing the last change. Try again in a moment."; return }
     var e = editEntry
     var task = editTaskField.text.trim()
@@ -694,8 +724,11 @@ Item {
       })
       return
     }
-    if (cmd.length > 4) shell.runAction(cmd)
-    cancelEditTimer()
+    if (cmd.length <= 4) { cancelEditTimer(); return }
+    // Stays open until notch answers (Connections: onRefreshed).
+    editSaving = true
+    editSaveFailed = false
+    shell.runAction(cmd)
   }
 
   function deleteFromEditor() {
@@ -717,10 +750,13 @@ Item {
     _focusStop(stops[i])
   }
 
-  Timer {
-    id: editorRefocus
-    interval: 1
-    onTriggered: if (root.editingTimer) editDelete.forceActiveFocus()
+  // The shell's restoreFocus while the editor is open (a delete confirm
+  // over it closed): back to Delete, which opened it.
+  function focusEditor() {
+    if (!editingTimer) return false
+    if (editDelete.visible) editDelete.forceActiveFocus()
+    else editTaskField.focusField()
+    return true
   }
 
   // ---------- the list ----------
@@ -847,20 +883,7 @@ Item {
         Accessible.ignored: true
       }
 
-      Keys.onPressed: function(event) {
-        if (event.key === Qt.Key_Down) { root.moveCursor(1); event.accepted = true }
-        else if (event.key === Qt.Key_Up) {
-          if (root.cursorActive && root.cursorKeys.indexOf(root.selectedKey) === 0) root.cursorActive = false
-          else root.moveCursor(-1)
-          event.accepted = true
-        } else if (event.key === Qt.Key_Escape) {
-          if (root.cursorActive) root.cursorActive = false
-          else if (root.query !== "") root.clearQuickAdd()
-          else root.shell.restoreFocus()
-          event.accepted = true
-        } else if (event.key === Qt.Key_Tab) { root.tabFromField(1); event.accepted = true }
-        else if (event.key === Qt.Key_Backtab) { root.tabFromField(-1); event.accepted = true }
-      }
+      Keys.onPressed: function(event) { root.quickAddKey(event) }
     }
 
     // An older notch: no ranges.
@@ -1177,7 +1200,20 @@ Item {
               checkable: true
               checked: actions.invoiceToggle !== null && !actions.invoiceToggle.on
               checkedFill: "transparent"
-              checkedForeground: root.theme.accentText
+              checkedForeground: root.ink(root.theme.accentText, line)
+
+              // On is a bar under the icon as well as its colour, so it
+              // never rests on colour alone (WCAG 1.4.1).
+              Rectangle {
+                objectName: "checkedMark"
+                visible: parent.checked
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Style.spacing.md
+                width: root.theme.fontIcon
+                height: root.theme.focusWidth
+                color: parent.checkedForeground
+              }
               accessibleName: "Toggle invoiced (i)"
               tooltipText: actions.invoiceToggle === null ? "Stop the timer before invoicing it." : "Toggle invoiced (i)"
               activeFocusOnTab: false
@@ -1193,7 +1229,20 @@ Item {
               checkable: true
               checked: actions.paidToggle !== null && !actions.paidToggle.on
               checkedFill: "transparent"
-              checkedForeground: root.theme.accentText
+              checkedForeground: root.ink(root.theme.accentText, line)
+
+              // On is a bar under the icon as well as its colour, so it
+              // never rests on colour alone (WCAG 1.4.1).
+              Rectangle {
+                objectName: "checkedMark"
+                visible: parent.checked
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Style.spacing.md
+                width: root.theme.fontIcon
+                height: root.theme.focusWidth
+                color: parent.checkedForeground
+              }
               accessibleName: "Toggle paid (p)"
               tooltipText: actions.paidToggle === null ? "Stop the timer before marking it paid." : "Toggle paid (p)"
               activeFocusOnTab: false
@@ -1512,7 +1561,8 @@ Item {
         width: parent.width - editCancel.width - (editDelete.visible ? editDelete.width + parent.spacing : 0) - parent.spacing
         variant: "primary"
         bold: true
-        text: "Save"
+        text: root.editSaving ? "Save…" : "Save"
+        busy: root.editSaving
         onClicked: root.submitEdit()
       }
 

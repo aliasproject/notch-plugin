@@ -158,7 +158,7 @@ test("parseQuickAdd reads placement as notch does", () => {
 })
 
 test("quickAddHint says what Enter does", () => {
-  assert.equal(Model.quickAddHint("Pric", true), "↵ start “Pric” as a new task · @ to pick a client")
+  assert.equal(Model.quickAddHint("Pric", true), "↵ start “Pric” as a new task · add @client/project to place it")
   assert.equal(Model.quickAddHint("Logo @Fieldnote Studio/Brand refresh", true), "↵ start “Logo” in Fieldnote Studio › Brand refresh")
   assert.equal(Model.quickAddHint("Kickoff @Acme", true), "↵ start “Kickoff” in Acme › Acme")
   assert.equal(Model.quickAddHint("Logo @Acme", false), "↵ start “Logo @Acme” as a new task")
