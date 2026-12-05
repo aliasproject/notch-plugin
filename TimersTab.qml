@@ -1561,7 +1561,7 @@ Item {
         width: parent.width - editCancel.width - (editDelete.visible ? editDelete.width + parent.spacing : 0) - parent.spacing
         variant: "primary"
         bold: true
-        text: root.editSaving ? "Save…" : "Save"
+        text: "Save"
         busy: root.editSaving
         onClicked: root.submitEdit()
       }
