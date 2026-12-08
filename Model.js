@@ -563,6 +563,237 @@ function nextFocusStop(available, current, direction) {
   return -1
 }
 
+// ---------- Timers tab ----------
+
+// "2026-12-05": a local calendar date, as `notch entries --from/--to` and
+// the range chips use.
+function localDate(ms) {
+  var d = new Date(ms)
+  var m = d.getMonth() + 1
+  var day = d.getDate()
+  return d.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (day < 10 ? "0" : "") + day
+}
+
+// A typed "YYYY-MM-DD" (Custom's From and To), as itself when it's a real
+// date, else "". "" stays "" (an open side).
+function parseDate(text) {
+  var m = String(text || "").trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+  if (!m) return ""
+  var y = parseInt(m[1], 10), mo = parseInt(m[2], 10), d = parseInt(m[3], 10)
+  var dt = new Date(y, mo - 1, d)
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return ""
+  return localDate(dt.getTime())
+}
+
+// The Timers range chips, in order, with the key each has in the TUI.
+var timerRanges = [
+  { id: "today", label: "Today", key: "t" },
+  { id: "week", label: "Week", key: "w" },
+  { id: "month", label: "Month", key: "m" },
+  { id: "all", label: "All", key: "a" },
+  { id: "custom", label: "Custom", key: "f" }
+]
+
+// A preset's {from, to} on nowMs's clock, the TUI's rules: Today is today,
+// Week is Monday to today, Month the 1st to today, All open on both sides.
+// Custom keeps what was typed (customFrom, customTo; "" for an open side).
+function rangeDates(id, nowMs, customFrom, customTo) {
+  var today = localDate(nowMs)
+  if (id === "today") return { from: today, to: today }
+  if (id === "week") return { from: localDate(startOfWeekMs(nowMs)), to: today }
+  if (id === "month") return { from: today.slice(0, 8) + "01", to: today }
+  if (id === "custom") return { from: customFrom || "", to: customTo || "" }
+  return { from: "", to: "" }
+}
+
+// `notch entries` for a range, newest first.
+function entriesCommand(range) {
+  var cmd = ["notch", "entries", "-json"]
+  if (range.from) cmd.push("--from", range.from)
+  if (range.to) cmd.push("--to", range.to)
+  return cmd
+}
+
+// A day group's heading: "TODAY", "YESTERDAY", "MON NOV 30" (the TUI's
+// friendly day, in the board's caps).
+function dayHeading(dayMs, nowMs) {
+  var today = startOfDayMs(nowMs)
+  if (dayMs === today) return "TODAY"
+  if (dayMs === startOfDayMs(today - 1)) return "YESTERDAY"
+  var d = new Date(dayMs)
+  return (_weekdays[d.getDay()] + " " + _months[d.getMonth()] + " " + d.getDate()).toUpperCase()
+}
+
+// The list: entries (newest first, as `notch entries` gives them) grouped
+// by the local day each started on, and within a day by task, so a task
+// worked on twice that day is one row with two sessions. Days and rows
+// keep the newest-first order. Seconds and earnings here are finished
+// entries' only; a row or day with the running entry adds its live time
+// itself (runningEntry), so the list can tick without regrouping.
+//
+//   [{key, dayMs, seconds, earned, hasRate, runningEntry,
+//     rows: [{key, dayMs, projectId, projectName, clientName, task,
+//             entries, seconds, earned, runningEntry}]}]
+function groupEntries(entries) {
+  var days = []
+  var dayIndex = {}
+  for (var i = 0; i < entries.length; i++) {
+    var e = entries[i]
+    var startMs = Date.parse(e.startTime)
+    if (isNaN(startMs)) continue
+    var dayMs = startOfDayMs(startMs)
+    var day = dayIndex[dayMs]
+    if (!day) {
+      day = { key: String(dayMs), dayMs: dayMs, seconds: 0, earned: 0, hasRate: false, runningEntry: null, rows: [], _rows: {} }
+      dayIndex[dayMs] = day
+      days.push(day)
+    }
+    var k = taskKey(e)
+    var row = day._rows[k]
+    if (!row) {
+      row = { key: dayMs + "\u0000" + k, dayMs: dayMs, projectId: e.projectId, projectName: e.projectName || "",
+        clientName: e.clientName || "", task: e.task || "", entries: [], seconds: 0, earned: 0, runningEntry: null }
+      day._rows[k] = row
+      day.rows.push(row)
+    }
+    row.entries.push(e)
+    if ((Number(e.hourlyRate) || 0) > 0) day.hasRate = true
+    if (!e.endTime) {
+      row.runningEntry = e
+      day.runningEntry = e
+      continue
+    }
+    var secs = Number(e.durationSeconds) || 0
+    var earned = Number(e.earned) || 0
+    row.seconds += secs
+    row.earned += earned
+    day.seconds += secs
+    day.earned += earned
+  }
+  for (var j = 0; j < days.length; j++) {
+    delete days[j]._rows
+    days[j].earned = Math.round(days[j].earned * 100) / 100
+    for (var r = 0; r < days[j].rows.length; r++)
+      days[j].rows[r].earned = Math.round(days[j].rows[r].earned * 100) / 100
+  }
+  return days
+}
+
+// The running entry's seconds counted on its start day: from its start to
+// nowMs. Its whole run counts on the day it started, as `notch entries`
+// and the TUI's list count it.
+function runningSeconds(entry, nowMs) {
+  if (!entry) return 0
+  var startMs = Date.parse(entry.startTime)
+  if (isNaN(startMs)) return 0
+  return Math.max(0, Math.floor((nowMs - startMs) / 1000))
+}
+
+// A day heading's subtotal, "4:13:46 · $520.03", or "1:00:00 · —" when no
+// entry that day has a rate (the TUI's rule).
+function daySubtotal(seconds, earned, hasRate) {
+  return formatSeconds(seconds) + " · " + (hasRate ? formatMoney(earned) : "—")
+}
+
+// A row's status, as a glyph and a word so colour is never the only sign
+// (the TUI's ○ unbilled, ◐ invoiced, ● paid, ▶ running): running when one
+// of its sessions runs; otherwise the least-billed of its sessions, so a
+// row reads Paid only when every session is paid.
+function rowStatus(entries) {
+  var running = false, unbilled = false, invoiced = false
+  for (var i = 0; i < entries.length; i++) {
+    var e = entries[i]
+    if (!e.endTime) running = true
+    else if (!e.invoiced) unbilled = true
+    else if (!e.paid) invoiced = true
+  }
+  if (running) return { kind: "running", text: "▶ Running" }
+  if (unbilled) return { kind: "unbilled", text: "○ Unbilled" }
+  if (invoiced) return { kind: "invoiced", text: "◐ Invoiced" }
+  return { kind: "paid", text: "● Paid" }
+}
+
+function entryStatus(e) {
+  return rowStatus([e])
+}
+
+// A recent task's status (quick add's matches), from `tasks -json`'s
+// counts of its finished entries, by the same least-billed rule.
+function taskStatus(t) {
+  var n = t.entryCount || 0
+  if (n > 0 && (t.paidCount || 0) === n) return { kind: "paid", text: "● Paid" }
+  if (n > 0 && (t.invoicedCount || 0) === n) return { kind: "invoiced", text: "◐ Invoiced" }
+  return { kind: "unbilled", text: "○ Unbilled" }
+}
+
+// i and p on a row or a session: the `notch edit` flags that toggle its
+// finished entries, and their ids. Invoiced turns on unless every one is
+// already invoiced (off clears paid too); paid likewise, and turning paid on
+// invoices as well (notch pays only an invoiced entry). A running entry
+// can't be billed, so it's left out; null when nothing is left.
+function billingToggle(entries, which) {
+  var done = entries.filter(function(e) { return !!e.endTime })
+  if (done.length === 0) return null
+  var ids = done.map(function(e) { return e.id })
+  if (which === "invoiced") {
+    var allInvoiced = done.every(function(e) { return e.invoiced })
+    return { ids: ids, flags: [allInvoiced ? "--invoiced=false" : "--invoiced=true"], on: !allInvoiced }
+  }
+  var allPaid = done.every(function(e) { return e.paid })
+  return { ids: ids, flags: allPaid ? ["--paid=false"] : ["--invoiced=true", "--paid=true"], on: !allPaid }
+}
+
+// One notch write over several entries: `notch <verb> --id <n> <flags>`
+// for each id. One id is a plain notch argv; more run in one sh, which
+// stops at the first that fails. The ids and fixed flags are passed as
+// arguments, never written into the script.
+function eachEntryCommand(verb, ids, flags) {
+  flags = flags || []
+  if (ids.length === 1) return ["notch", verb, "--id", String(ids[0])].concat(flags)
+  var script = 'verb=$1; nflags=$2; shift 2; i=0; flags=""; '
+    + 'while [ "$i" -lt "$nflags" ]; do flags="$flags $1"; shift; i=$((i+1)); done; '
+    + 'for id in "$@"; do notch "$verb" --id "$id" $flags || exit 1; done'
+  return ["sh", "-c", script, "sh", verb, String(flags.length)].concat(flags, ids.map(String))
+}
+
+// Quick add's text split into the task and where it goes, as notch's
+// internal/quickadd reads it for `start --task`: the last "@" that starts
+// a word and is followed by a name begins the placement, "client" or
+// "client/project". An "@" inside a word (bob@example.com) or before a
+// space stays in the task.
+function parseQuickAdd(text) {
+  var s = String(text || "")
+  var at = -1
+  for (var i = s.lastIndexOf("@"); i >= 0; i = i > 0 ? s.lastIndexOf("@", i - 1) : -1) {
+    var before = s.slice(0, i)
+    var after = s.slice(i + 1)
+    var startsWord = before === "" || /\s$/.test(before)
+    if (startsWord && after !== "" && after[0] !== "/" && !/^\s/.test(after)) { at = i; break }
+  }
+  if (at < 0) return { task: s.trim(), client: "", project: "" }
+  var rest = s.slice(at + 1)
+  var slash = rest.indexOf("/")
+  var client = slash < 0 ? rest : rest.slice(0, slash)
+  var project = slash < 0 ? "" : rest.slice(slash + 1)
+  return { task: s.slice(0, at).trim(), client: client.trim(), project: project.replace(/^[\s\/]+|[\s\/]+$/g, "") }
+}
+
+// The quick-add hint under the matches: what Enter will do with the text.
+// "↵ start “Pric” as a new task · add @client/project to place it", or, with a
+// placement, where it goes ("in Harbor & Pine › Website rebuild"; a
+// client alone files it under a project of the client's name, as notch
+// does). placement is false on a notch without `@client/project`.
+function quickAddHint(text, placement) {
+  if (!placement) {
+    var plain = String(text || "").trim()
+    return plain === "" ? "" : "↵ start “" + plain + "” as a new task"
+  }
+  var q = parseQuickAdd(text)
+  if (q.client === "") return q.task === "" ? "" : "↵ start “" + q.task + "” as a new task · add @client/project to place it"
+  var where = q.client + " › " + (q.project !== "" ? q.project : q.client)
+  return "↵ start “" + (q.task !== "" ? q.task : where) + "” in " + where
+}
+
 // ---------- Tabs ----------
 
 // The panel's tabs, in order, with the number key that opens each. The

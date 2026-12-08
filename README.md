@@ -14,9 +14,9 @@ A bar widget for aliasOS and Omarchy that shows your running [notch](https://git
   - **Hero:** a stop or resume button, TRACKING or NOT TRACKING, the task, client › project, the elapsed time and, with a client rate, what it has earned so far. Click the task to edit the running timer.
   - **Stats:** today, this week and unbilled (unbilled needs notch v0.11.0). Today and this week tick with the running timer. Unbilled counts finished entries only, as the CLI and the TUI do; the running timer joins it when it stops.
   - **Tabs:** Timers (`1`), Clients (`2`) and Reports (`3`). Clients and Reports are being built (ALI-2621 and ALI-2622) and show disabled until then.
-  - **Timers:** your recent tasks. Start or stop one with a click, or expand it to see its sessions. Quick add: type a task name and press Enter; it starts under Uncategorized, and you can assign a client and project afterwards. Edit the running timer, a whole task or a single session, and delete a task, a session or the running timer, with confirmation.
+  - **Timers:** the entries in a range (Today, Week, Month, All or Custom), grouped by day with each day's time and earnings, then by task, so a task worked on twice that day is one row with its sessions under it. Each row has a start/stop button, the task, client › project, its time and its status as a glyph and a word (▶ Running, ○ Unbilled, ◐ Invoiced, ● Paid). The row under the pointer or the cursor shows invoiced, paid, edit and delete in place of its time. Quick add: type to filter recent tasks and press Enter to restart one, or start the typed text; `task @client/project` places it. Edit entry fills the panel, with Task, Client, Project, Start, End, Notes and Invoiced and Paid switches. Deletes ask first. Ranges need notch v0.11.0 or later.
   - **Footer:** Open notch (`o`) opens the full TUI, and `?` shows every key.
-- **Keyboard:** Tab and Shift+Tab move through the panel's controls (past the last, Tab moves to the bar's next panel), `1` `2` `3` switch tabs, `?` shows the keys, Space stops or resumes, `s` stops, `o` opens notch, Esc closes. In Timers, the arrow keys move and expand, Enter starts or stops the selected row, `n` quick adds, `e` edits, and `x` or Delete deletes.
+- **Keyboard:** Tab and Shift+Tab move through the panel's controls (past the last, Tab moves to the bar's next panel), `1` `2` `3` switch tabs, `?` shows the keys, Space stops or resumes, `s` stops, `o` opens notch, Esc closes. In Timers, ↑ ↓ move, → ← show and hide a row's sessions, Enter starts or stops the selected row, `n` quick adds, `e` edits, `i` and `p` toggle invoiced and paid, `x` or Delete deletes, and `t` `w` `m` `a` `f` pick Today, Week, Month, All and Custom, as in the TUI.
 - **Accessibility:** every control is a real button with a 44 px target and a name for screen readers, and keyboard focus shows a ring of at least 3:1 against the background and every fill, in any theme: 0.55 alpha or more, raised per theme at runtime.
 
 The widget has no daemon of its own. Every action is a one-shot `notch` CLI call: `version`, `status`, `tasks`, `summary`, `entries`, `projects` and `clients` (with `-json`) to read, and `start`, `stop`, `edit` and `delete` to write. It also runs `notch watch` to pick up changes you make in the TUI right away.
@@ -71,12 +71,13 @@ The panel is split so each tab can be built on its own. Every file sits in the p
 | File | What it is |
 | --- | --- |
 | `BarWidget.qml` | The entry point: the bar chip and the panel's shell (hero, stats, tab row, footer, keys sheet, confirm), plus the data every tab shares. |
-| `TimersTab.qml` | The Timers tab body. ALI-2620 redesigns it. |
+| `TimersTab.qml` | The Timers tab body: ranges, quick add, the day list, row actions, sessions and the Edit entry editor. |
 | `ClientsTab.qml` | The Clients tab body, a placeholder until ALI-2621. |
 | `ReportsTab.qml` | The Reports tab body, a placeholder until ALI-2622. |
 | `NotchTheme.qml` | Colours and sizes, one instance passed down as `theme`. Sizes cite notch's `design/tokens.json`. |
 | `NotchButton.qml` | The one button: 44 px target, accessible name, focus ring, variants `plain`, `bordered`, `primary` and `danger`, an optional key hint. |
 | `NotchChip.qml` | A toggle chip for a range picker, built on `NotchButton`. |
+| `NotchSwitch.qml` | A labelled on/off switch (Invoiced, Paid), built on `NotchButton`; the knob's side shows the state. |
 | `NotchField.qml` | A labelled text field with an error line tied to it. |
 | `FocusRing.qml` | The focus ring every control draws: opaque, 3:1 on the background and on every fill (the alpha is raised per theme at runtime), with a gap in the background colour inside it. |
 | `NotchConfirm.qml` | The confirm the shell shows for any tab. |
@@ -93,6 +94,8 @@ The shell builds all three tab bodies once and keeps them, showing the current o
 - **Read by the shell:**
   - `ready`: the tab has a real body. A tab that isn't ready shows disabled in the tab row, and so does one whose notch is too old (`shell.features.catalog` for Clients, `shell.features.report` for Reports).
   - `blocksKeys`: an inline editor is open, so the shell stops handling keys and the editor gets them.
+  - `takesPanel` (optional): an editor fills the panel, so the shell hides the tab row and the footer until it closes. A tab without it never does.
+  - `focusEditor()` (optional, with `takesPanel`): puts focus back into the open editor, after a confirm over it closes, and returns true. Without it, focus goes to the panel's key catcher, where Esc and Tab do nothing while the editor holds the keys.
   - `shortcuts`: `[{key, label}]` for the keys sheet.
   - `implicitHeight`: the body's height. The shell scrolls it when the panel reaches the screen's height.
 - **Called by the shell:**
@@ -117,7 +120,7 @@ What `shell` offers a tab body:
 - **Catalog:** `allClients` (`clients -json`, with `hourlyRate`, `monthSeconds`, `monthEarned` and `unbilled` on v0.11.0) and `allProjects` (`projects -json`). `refreshCatalog()` reloads both.
 - **Version:** `version` and `features` (see below).
 - **Writes:** `runAction(argv)` runs one notch write, shows its error under the stats, and refreshes everything after it. `startTask(projectId, task, notes)`, `startTaskByName(client, project, task, notes)` and `stopTimer()` are shortcuts for it.
-- **Confirm:** `requestConfirm(message, confirmText, argv)` shows the confirm, with Cancel selected, and runs `argv` once confirmed.
+- **Confirm:** `requestConfirm(message, confirmText, argv, title)` shows the confirm, a title such as "Delete this entry?" (optional) over the message, with Keep it selected, and runs `argv` once confirmed.
 - **Signals:** `statusLanded()` after each status read, `refreshed()` after a write here or elsewhere (re-read what the tab shows), and `actionFailed()`.
 - **Other:** `restoreFocus()` after an editor closes, `ensureVisible(item)` to scroll a row into view, `selectTab(i)` and `openTui()`.
 

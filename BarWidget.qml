@@ -136,6 +136,9 @@ Panel {
   property int currentTab: 0
   readonly property var tabItems: [timersTab, clientsTab, reportsTab]
   readonly property var activeTab: tabItems[currentTab]
+  // The active tab's editor fills the panel (its takesPanel): the tab row
+  // and the footer hide until it closes.
+  readonly property bool panelTaken: activeTab ? activeTab.takesPanel === true : false
 
   // A tab is offered only when its body is ready and this notch can feed
   // it; otherwise it shows disabled.
@@ -250,12 +253,13 @@ Panel {
     else if (resumeTask) startTask(resumeTask.projectId, resumeTask.task)
   }
 
-  // Cancel is pre-selected: these delete tracked time, so a reflexive
-  // Enter shouldn't be what does it.
-  function requestConfirm(message, confirmText, cmd) {
+  // Keep it is pre-selected: these delete tracked time, so a reflexive
+  // Enter shouldn't be what does it. title is optional ("Delete this
+  // entry?").
+  function requestConfirm(message, confirmText, cmd, title) {
     helpOpen = false
     confirmDialog.selectedIndex = 0
-    pendingConfirm = { message: message, confirmText: confirmText, cmd: cmd }
+    pendingConfirm = { title: title || "", message: message, confirmText: confirmText, cmd: cmd }
     Qt.callLater(function() { overlayKeys.forceActiveFocus() })
   }
 
@@ -329,8 +333,17 @@ Panel {
 
   // Back to the panel's key holder after an editor or overlay closes, so
   // the panel's keys work again.
+  // Focus back after a confirm or a field closes. While a tab's editor
+  // fills the panel (takesPanel) it holds the keys and the key catcher is
+  // blocked, so focus goes back into the editor (its focusEditor) instead:
+  // on the catcher, Esc and Tab would do nothing.
   function restoreFocus() {
-    Qt.callLater(function() { if (root.opened) panelKeys.forceActiveFocus() })
+    Qt.callLater(function() {
+      if (!root.opened) return
+      var tab = root.activeTab
+      if (tab && tab.takesPanel === true && typeof tab.focusEditor === "function" && tab.focusEditor()) return
+      panelKeys.forceActiveFocus()
+    })
   }
 
   // Scroll the tab body so item (a row inside it) is in view.
@@ -800,7 +813,8 @@ Panel {
         anchors.fill: parent
 
         readonly property int gap: Style.spacing.panelGap
-        readonly property real naturalHeight: header.implicitHeight + gap + tabStack.height + gap + footer.height
+        readonly property real naturalHeight: header.implicitHeight + gap + tabStack.height
+          + (footer.visible ? gap + footer.height : 0)
 
         // ---------- header: hero, stats, error, tabs ----------
         Column {
@@ -1048,10 +1062,12 @@ Panel {
           // Tabs: 1 Timers, 2 Clients, 3 Reports. The active one is bold
           // with an accent underline; one that isn't ready, or that this
           // notch can't feed, is disabled.
+          // Hidden while the tab's editor fills the panel (takesPanel).
           Item {
             id: tabBar
+            visible: !root.panelTaken
             width: parent.width
-            height: root.theme.target
+            height: visible ? root.theme.target : 0
 
             Rectangle {
               anchors.left: parent.left
@@ -1110,7 +1126,7 @@ Panel {
           anchors.top: header.bottom
           anchors.topMargin: frame.gap
           anchors.bottom: footer.top
-          anchors.bottomMargin: frame.gap
+          anchors.bottomMargin: footer.visible ? frame.gap : 0
           clip: true
           contentWidth: width
           contentHeight: tabStack.height
@@ -1154,12 +1170,14 @@ Panel {
         }
 
         // ---------- footer: Open notch and the keys sheet ----------
+        // Hidden, like the tab row, while the tab's editor fills the panel.
         Item {
           id: footer
+          visible: !root.panelTaken
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: parent.bottom
-          height: Style.spacing.xxl + root.theme.target
+          height: visible ? Style.spacing.xxl + root.theme.target : 0
 
           Rectangle {
             anchors.left: parent.left
@@ -1318,6 +1336,7 @@ Panel {
         z: 10
         theme: root.theme
         opened: root.confirmOpen
+        title: root.pendingConfirm ? root.pendingConfirm.title : ""
         message: root.pendingConfirm ? root.pendingConfirm.message : ""
         confirmText: root.pendingConfirm ? root.pendingConfirm.confirmText : "Delete"
         onCanceled: root.closeConfirm()

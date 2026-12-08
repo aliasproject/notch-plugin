@@ -6,58 +6,185 @@ import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
-// The Timers tab body: recent tasks with start/stop, quick add, sessions
-// under an expanded task, and the edit form for the running entry, a whole
-// task or one session. Moved out of BarWidget.qml as it was (ALI-2619);
-// ALI-2620 redesigns it (ranges, day groups, row actions, a full-panel
-// editor).
+// The Timers tab body (ALI-2620), drawn from the design canvas's
+// RdBarTimers, RdBarRowActions, RdBarQuickAdd, RdBarEditor and RdBarDelete
+// boards, and doing what the TUI's Timers tab does:
 //
-// Tab contract (see README's "Panel layout"): the shell creates it with
-// `shell` (BarWidget.qml's root: status, catalog, actions) and `theme`
-// (NotchTheme), sets `active`, reads `ready`, `blocksKeys`, `shortcuts` and
-// `resumeTask`, and calls panelOpened(), panelClosed() and the key*()
-// functions.
+//   - range chips: Today, Week, Month, All and Custom (t w m a f, the TUI's
+//     keys). Each load reads `notch entries --from --to -json` for the
+//     range, recomputed from the clock;
+//   - quick add: type to filter recent tasks, Enter starts the picked one
+//     or the typed text, where "task @client/project" places it;
+//   - the list: the range's entries grouped by the day they started, each
+//     day with its subtotal, and within a day by task, so a task worked on
+//     twice that day is one row. Each row has a start/stop button, the
+//     task, client › project, its time and its status (▶ ○ ◐ ●, a glyph
+//     and a word, never colour alone);
+//   - row actions: the row under the pointer or the keyboard cursor shows
+//     invoiced, paid, edit and delete (i, p, e, Delete) in place of its
+//     time;
+//   - sessions: → (or the chevron) expands a row into its sessions, each
+//     editable;
+//   - the editor: Edit entry fills the panel (takesPanel) with labelled
+//     fields, Invoiced and Paid switches, and Save, Cancel and Delete. A
+//     field's error is drawn under it and read as its description;
+//   - delete asks through the shell's confirm, Keep it selected first.
+//
+// Tab contract: see README's "Panel layout".
 Item {
   id: root
 
   required property var shell
   required property NotchTheme theme
-  // This tab is the one showing.
   property bool active: false
-  // Has a real body to show (the shell disables a tab that isn't ready).
   readonly property bool ready: true
-  // An inline editor holds the keyboard: the shell stops its key catcher.
-  readonly property bool blocksKeys: quickAdding || editingTimer
-  // The keys sheet's section for this tab.
+  // A field here holds the keyboard: the shell stops its key catcher.
+  readonly property bool blocksKeys: editingTimer || quickAddFocused || customFocused
+  // The editor fills the panel: the shell hides the tab row and footer.
+  readonly property bool takesPanel: editingTimer
   readonly property var shortcuts: [
     { key: "↑ ↓", label: "Move" },
     { key: "→ ←", label: "Show or hide sessions" },
     { key: "enter", label: "Start or stop the row" },
-    { key: "n", label: "Quick add" },
+    { key: "n", label: "Start a timer" },
     { key: "e", label: "Edit" },
-    { key: "x, del", label: "Delete" }
+    { key: "i", label: "Toggle invoiced" },
+    { key: "p", label: "Toggle paid" },
+    { key: "x, del", label: "Delete" },
+    { key: "t w m a", label: "Today, week, month, all" },
+    { key: "f", label: "Custom range" }
   ]
 
-  implicitHeight: column.implicitHeight
+  implicitHeight: editingTimer ? editor.implicitHeight : listColumn.implicitHeight
 
-  // ---------- tab contract: lifecycle and keys ----------
+  // ---------- state ----------
+
+  // The range chip that's on (Model.timerRanges), and Custom's dates
+  // ("YYYY-MM-DD", "" for an open side).
+  property string rangeId: "week"
+  property string customFrom: ""
+  property string customTo: ""
+  // Custom's From and To fields are open, and their errors.
+  property bool customOpen: false
+  property string customFromError: ""
+  property string customToError: ""
+  readonly property bool customFocused: customOpen && (customFromField.input.activeFocus || customToField.input.activeFocus)
+
+  // `notch entries` for the range, newest first, and the list built from
+  // it (Model.groupEntries).
+  property var entries: []
+  readonly property var days: Model.groupEntries(entries)
+  property bool entriesLoaded: false
+  // `notch tasks -json`: recent tasks, for quick add and resume.
+  property var recentTasks: []
+
+  // Quick add's text, and whether its field has focus.
+  property string query: ""
+  readonly property bool quickAddFocused: quickAdd.input.activeFocus
+  readonly property bool searching: query.trim() !== ""
+  readonly property var quickAddParsed: Model.parseQuickAdd(query)
+  // Recent tasks matching the text before any "@client/project".
+  readonly property var matches: searching
+    ? Model.filterTasks(quickAddPool, shell.features.placement ? quickAddParsed.task : query).slice(0, 8)
+    : []
+  // Recent tasks with the running one first: `tasks -json` counts finished
+  // entries only, so a task started for the first time isn't in it yet.
+  readonly property var quickAddPool: {
+    if (!shell.running) return recentTasks
+    var runningKey = Model.taskKey({ projectId: shell.statusProjectId, task: shell.statusTask })
+    var rest = recentTasks.filter(function(t) { return Model.taskKey(t) !== runningKey })
+    var own = recentTasks.filter(function(t) { return Model.taskKey(t) === runningKey })[0]
+    return [own || { projectId: shell.statusProjectId, projectName: shell.statusProjectName,
+      clientName: shell.statusClientName, task: shell.statusTask, totalSeconds: 0, entryCount: 0 }].concat(rest)
+  }
+
+  // The row expanded into its sessions (its key), one at a time.
+  property string expandedKey: ""
+
+  // Keyboard cursor, the same shape as the shell's other lists: nothing is
+  // highlighted until an arrow key or the pointer moves, and it follows its
+  // item (selectedKey) when rows above it come or go.
+  property bool cursorActive: false
+  property string selectedKey: ""
+
+  // What the resume button restarts while idle: the most recent task.
+  readonly property var resumeTask: !shell.running && recentTasks.length > 0 ? recentTasks[0] : null
+
+  // ---------- the list's lines ----------
+
+  // Everything the Repeater draws, in order: day headings, rows, and the
+  // expanded row's sessions; while searching, the matching recent tasks.
+  // Each has a key; all but headings can hold the cursor.
+  readonly property var lines: {
+    var out = []
+    if (searching) {
+      for (var m = 0; m < matches.length; m++)
+        out.push({ kind: "task", key: "q:" + Model.taskKey(matches[m]), task: matches[m] })
+      return out
+    }
+    for (var d = 0; d < days.length; d++) {
+      var day = days[d]
+      out.push({ kind: "day", key: "d:" + day.key, day: day })
+      for (var r = 0; r < day.rows.length; r++) {
+        var row = day.rows[r]
+        out.push({ kind: "row", key: "r:" + row.key, row: row })
+        if (expandedKey === row.key) {
+          for (var s = 0; s < row.entries.length; s++)
+            out.push({ kind: "session", key: "s:" + row.entries[s].id, entry: row.entries[s], row: row })
+        }
+      }
+    }
+    return out
+  }
+
+  readonly property var cursorKeys: lines.filter(function(l) { return l.kind !== "day" }).map(function(l) { return l.key })
+  readonly property var cursorLine: {
+    if (!cursorActive) return null
+    for (var i = 0; i < lines.length; i++) if (lines[i].key === selectedKey) return lines[i]
+    return null
+  }
+
+  onLinesChanged: {
+    pointerGate.reset()
+    if (cursorActive && cursorKeys.indexOf(selectedKey) < 0) cursorActive = false
+  }
+
+  function moveCursor(dy) {
+    pointerGate.reset()
+    var keys = cursorKeys
+    if (keys.length === 0) return
+    var i = cursorActive ? keys.indexOf(selectedKey) : -1
+    if (i < 0) i = dy < 0 ? keys.length - 1 : 0
+    else i = Math.max(0, Math.min(keys.length - 1, i + dy))
+    cursorActive = true
+    selectedKey = keys[i]
+  }
+
+  function setCursor(key) {
+    cursorActive = true
+    selectedKey = key
+  }
+
+  // ---------- tab contract ----------
 
   function panelOpened() {
-    tasksNeedFreshSort = true
-    // Forget a task pinned on an earlier visit, but keep the one running
-    // now pinned after it stops, even if no status poll lands before then.
-    lastActiveKey = shell.running ? Model.taskKey({ projectId: shell.statusProjectId, task: shell.statusTask }) : ""
     cursorActive = false
-    selectedIndex = 0
-    selectedItemKey = ""
-    refreshTasks()
+    selectedKey = ""
+    expandedKey = ""
+    loadEntries()
+    loadTasks()
   }
 
   function panelClosed() {
-    cancelQuickAdd()
+    closeCustom()
+    clearQuickAdd()
     editingTimer = false
-    pendingRename = null
-    collapseTask()
+  }
+
+  onActiveChanged: if (!active) {
+    closeCustom()
+    clearQuickAdd()
+    editingTimer = false
   }
 
   function keyMove(dx, dy) {
@@ -65,365 +192,456 @@ Item {
     else if (dx !== 0) expandAtCursor(dx)
   }
 
-  // Enter or Space. false when no row is selected: the shell then acts on
-  // the hero (stop, or resume the last task).
+  // Enter or Space. false with nothing selected: the shell then stops or
+  // resumes from the hero.
   function keyActivate() {
-    if (!cursorItem) return false
-    activateItem(cursorItem)
+    var l = cursorLine
+    if (!l) return false
+    if (l.kind === "row") toggleRow(l.row)
+    else if (l.kind === "session") openEditEntry(l.entry)
+    else if (l.kind === "task") startMatch(l.task)
     return true
   }
 
   function keyDelete() {
-    return deleteAtCursor()
+    var l = cursorLine
+    if (!l || !shell.features.delete) return false
+    if (l.kind === "row") confirmDelete(l.row.entries.filter(function(e) { return true }), l.row)
+    else if (l.kind === "session") confirmDelete([l.entry], l.row)
+    else return false
+    return true
   }
 
   function keyText(t) {
-    if (t === "n" || t === "N" || t === "+") { openQuickAdd(); return true }
-    if (t === "e" || t === "E") { editAtCursor(); return true }
+    var k = t.toLowerCase()
+    if (k === "n" || k === "+") { focusQuickAdd(); return true }
+    if (k === "e") { editAtCursor(); return true }
+    if (k === "x") return keyDelete()
+    if (k === "i" || k === "p") { toggleBillingAtCursor(k === "i" ? "invoiced" : "paid"); return true }
+    for (var i = 0; i < Model.timerRanges.length; i++) {
+      if (Model.timerRanges[i].key === k && shell.features.entriesRange) { selectRange(Model.timerRanges[i].id); return true }
+    }
     return false
   }
 
-  // Tab and Shift+Tab from the shell. The only control here Tab stops on
-  // is the quick-add button; the rows are reached with the arrow keys.
-  // Each returns whether it took focus; focusNext(direction) false means
-  // focus leaves the tab body.
+  // Tab stops in the body, in order: the range chips, Custom's fields and
+  // buttons while it's open, then quick add. The rows are reached with the
+  // arrow keys.
+  function _focusStops() {
+    var stops = []
+    if (chipRow.visible) for (var i = 0; i < chipRepeater.count; i++) stops.push(chipRepeater.itemAt(i))
+    if (customOpen) stops.push(customFromField, customToField, customApply, customCancel)
+    stops.push(quickAdd)
+    return stops.filter(function(s) { return s && s.visible && s.enabled })
+  }
+
+  function _stopIndex(stops) {
+    var f = root.Window.activeFocusItem
+    while (f) {
+      var i = stops.indexOf(f)
+      if (i >= 0) return i
+      f = f.parent
+    }
+    return -1
+  }
+
+  function _focusStop(item) {
+    if (item.focusField) item.focusField()
+    else item.forceActiveFocus()
+  }
+
   function focusFirst() {
-    quickAddToggle.forceActiveFocus()
+    var stops = _focusStops()
+    if (stops.length === 0) return false
+    _focusStop(stops[0])
     return true
   }
 
   function focusLast() {
-    return focusFirst()
+    var stops = _focusStops()
+    if (stops.length === 0) return false
+    _focusStop(stops[stops.length - 1])
+    return true
   }
 
   function focusNext(direction) {
-    return false
+    var stops = _focusStops()
+    var i = _stopIndex(stops) + (direction < 0 ? -1 : 1)
+    if (i < 0 || i >= stops.length) return false
+    _focusStop(stops[i])
+    return true
   }
 
-  onActiveChanged: if (!active) {
-    cancelQuickAdd()
-    editingTimer = false
+  // Tab from inside a field that holds the keys: on through the body, or
+  // out to the shell's next stop.
+  function tabFromField(direction) {
+    if (!focusNext(direction)) shell.focusStep(direction)
   }
 
   Connections {
     target: root.shell
-    // The running task stays pinned at the top after it stops.
+    // The running timer the editor is on stopped or went: its end is
+    // only known after a reload, so close rather than save stale times.
     function onStatusLanded() {
-      if (root.shell.running)
-        root.lastActiveKey = Model.taskKey({ projectId: root.shell.statusProjectId, task: root.shell.statusTask })
+      if (root.editingTimer && root.editRunning && !root.editEntryListed
+          && (!root.shell.running || root.shell.statusEntryId !== root.editEntry.id)) root.cancelEditTimer()
     }
-    // A write here or elsewhere landed: reload the list (and with it the
-    // expanded row's sessions).
-    function onRefreshed() { root.refreshTasks() }
-    // A failed task edit never moves the row, so there's no rename for a
-    // later refresh to follow.
-    function onActionFailed() { root.pendingRename = null }
+    // The editor's save landed: close on success, else keep it open
+    // with notch's message and what was typed.
+    function onActionFailed() { if (root.editSaving) root.editSaveFailed = true }
+    function onRefreshed() {
+      root.loadEntries()
+      root.loadTasks()
+      if (!root.editSaving || root.shell.actionBusy) return
+      root.editSaving = false
+      if (!root.editSaveFailed) { root.cancelEditTimer(); return }
+      root.editFormError = root.shell.lastError !== "" ? root.shell.lastError : "notch couldn't save the entry."
+    }
   }
 
-  property var recentTasks: []
-  // Klokki-style quick add: "+" inserts one editable row (styled like a
-  // real timer row) at the top of the list, cursor already in the task
-  // field -- type a name, Enter, done. No client/project decision up
-  // front; it starts on notch's own "Uncategorized/General" catch-all
-  // (db.EnsureUncategorizedProject, reached here via "notch start --task
-  // ..." with no --project/--client-name/--project-name at all). Assigning
-  // a real client/project happens after the fact, via editingTimer below.
-  property bool quickAdding: false
+  // ---------- reads ----------
 
-  // Editing the *currently running* entry's client/project/task/notes --
-  // "notch edit" (defaults to the running entry when no --id is given).
-  // Pre-filled from the live status when opened. Same free-text-with-
-  // suggestions shape as the old up-front new-timer form used to be
-  // (NameField, resolve-existing-or-create server-side), just applied to
-  // an existing entry instead of a new one.
-  property bool editingTimer: false
-  property string editTaskText: ""
-  property string editClientText: ""
-  property string editProjectText: ""
-  property string editNotesText: ""
-  // What the edit form is editing: "running" (the running entry, from the
-  // hero), "task" (a whole task row -- every session; task/client/project
-  // only), or "session" (one entry; start/end/notes only). editTarget is
-  // that row's data: the task object, {entry, task} for a session, or
-  // {entryId, task, notes} for the running entry as of when it opened.
-  property string editMode: "running"
-  property var editTarget: null
-  property string editStartText: ""
-  property string editEndText: ""
-  // Validation message for the session times; shown in the form.
-  property string editError: ""
-  // Which time field editError is about ("start" or "end"), so the field
-  // carries the message as its accessible description.
-  readonly property string editErrorField: editError === "" ? ""
-    : /^(Start|The start)/.test(editError) ? "start"
-    : /^(End|The end)/.test(editError) ? "end" : ""
-  // A whole-task edit that's been saved but not yet seen in a tasks
-  // refresh: {oldKey, newTask, projectId, projectName, clientName}. The
-  // row comes back under a new key, and
-  // this is what lets the refresh keep it in place -- see
-  // Model.applyTaskRename.
-  property var pendingRename: null
-  // The entry/task being edited is still on notch's quick-add catch-all
-  // (db.EnsureUncategorizedProject's "Uncategorized" / "General"). The
-  // client/project fields then open empty -- nothing to delete before
-  // typing the real one -- with the current value as their placeholder;
-  // left empty they keep it, since blank means "unchanged" on save.
-  property bool editingUncategorized: false
-  // Client/project as the form opened (after the Uncategorized blanking
-  // above), so changing the client back restores the original project.
-  property string editOrigClient: ""
-  property string editOrigProject: ""
-  // true right before a refresh that should re-sort to the server's true
-  // recency order (a fresh open); false for a refresh triggered by a
-  // start/stop action while already open, which should keep the on-screen
-  // row order fixed instead -- see Model.reorderTasksInPlace.
-  property bool tasksNeedFreshSort: true
-  // The most recently started task's "projectId task" key, kept even
-  // after it stops -- see displayedTasks. Reset on a fresh open (in
-  // panelOpened, to the running task or none), so a session doesn't keep artificially pinning
-  // something from a previous visit once the popout's been closed.
-  property string lastActiveKey: ""
+  readonly property var currentRange: Model.rangeDates(rangeId, Date.now(), customFrom, customTo)
 
+  function loadEntries() {
+    if (!shell.features.entriesRange) return
+    if (entriesProc.running) { entriesPending = true; return }
+    entriesProc.command = Model.entriesCommand(Model.rangeDates(rangeId, Date.now(), customFrom, customTo))
+    entriesProc.running = true
+  }
+  property bool entriesPending: false
 
-  // Keyboard cursor over visibleTasks, the same cursorActive/selectedIndex
-  // shape the first-party bluetooth panel uses: nothing is highlighted
-  // until the first arrow/j/k press (or a hover), so opening the popout
-  // doesn't paint a stray highlight on row 0.
-  property bool cursorActive: false
-  property int selectedIndex: 0
-  // Which item selectedIndex points at (itemKey), so the highlight stays
-  // on the same row when rows are inserted or removed above it --
-  // expanding one task collapses another, a refresh reorders, a delete
-  // removes a row. An index alone would stay put while the rows shifted
-  // under it.
-  property string selectedItemKey: ""
-  // Quick-add's typed text, mirrored out of quickAddField so visibleTasks
-  // can filter the list on it -- see Model.filterTasks.
-  property string quickAddQuery: ""
+  function loadTasks() {
+    if (tasksProc.running) { tasksPending = true; return }
+    tasksProc.running = true
+  }
+  property bool tasksPending: false
 
-  // Which task row is expanded to show its sessions (Model.taskKey; ""
-  // for none). One at a time, so the list never grows by more than one
-  // task's worth. expandedTask is the row's own data, kept for the
-  // "notch entries" call; sessions is that call's parsed result.
-  property string expandedKey: ""
-  property var expandedTask: null
-  property var sessions: []
-  // Guards against a sessions reply for a row that's since been
-  // collapsed or swapped for another landing on the wrong one.
-  property string sessionsRequestKey: ""
-  property bool sessionsRefreshPending: false
-
-  // What the list actually renders. "notch tasks -json" only reports
-  // *finished* entries (see notch's ListRecentTasks), so a task started
-  // just now -- even one that's been done before -- doesn't appear in
-  // recentTasks at all until it's stopped. This pins whichever task is
-  // currently running (or, once stopped, whichever ran most recently this
-  // session -- lastActiveKey) to the front for display, pulling its
-  // existing row (with its real prior total) up if it has one, or
-  // synthesizing one at 0 total if it doesn't.
-  //
-  // Pinning by lastActiveKey continues *after* the task stops, not just
-  // while running: restarting an old, further-down task moves it to the
-  // top immediately (the running-only case), but it's still genuinely the
-  // most-recently-used task the moment you stop it too -- reverting to
-  // wherever Model.reorderTasksInPlace's stable merge happened to leave it
-  // (its old, pre-restart position) would hide the one piece of reordering
-  // that's actually correct, not just incidental churn. Everything *else*
-  // in the list still keeps its stable order.
-  readonly property var displayedTasks: {
-    var pinKey = shell.running ? Model.taskKey({ projectId: shell.statusProjectId, task: shell.statusTask }) : lastActiveKey
-    if (pinKey === "") return recentTasks
-    var pinnedEntry = null
-    var rest = []
-    for (var i = 0; i < recentTasks.length; i++) {
-      var t = recentTasks[i]
-      if (!pinnedEntry && Model.taskKey(t) === pinKey) pinnedEntry = t
-      else rest.push(t)
-    }
-    if (!pinnedEntry) {
-      // Nothing to pin (e.g. a stale lastActiveKey the tasks list no
-      // longer has, or the server hasn't reported the finished entry
-      // back yet) -- if we're not even running, there's nothing to
-      // synthesize either, so just show the list as-is.
-      if (!shell.running) return recentTasks
-      pinnedEntry = {
-        projectId: shell.statusProjectId, projectName: shell.statusProjectName,
-        clientName: shell.statusClientName, task: shell.statusTask, totalSeconds: 0
+  Process {
+    id: entriesProc
+    onExited: if (root.entriesPending) { root.entriesPending = false; Qt.callLater(root.loadEntries) }
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.entries = Model.parseEntries(text)
+        root.entriesLoaded = true
+        root._afterEntries()
       }
     }
-    return [pinnedEntry].concat(rest)
   }
 
-  // What the hero's play button restarts while idle: the most recent task,
-  // i.e. the top of the list (which a fresh open sorts by recency, and
-  // displayedTasks keeps pinned there after a stop). Part of the tab
-  // contract: the shell reads it for the hero and the bar's middle-click.
-  readonly property var resumeTask: !shell.running && displayedTasks.length > 0 ? displayedTasks[0] : null
-
-  // displayedTasks narrowed by whatever's typed into quick add -- the
-  // Repeater and the keyboard cursor both index into this, never into
-  // displayedTasks directly.
-  readonly property var visibleTasks: quickAdding
-    ? Model.filterTasks(displayedTasks, quickAddQuery)
-    : displayedTasks
-
-  // What the Repeater and keyboard cursor actually walk: every visible
-  // task as {kind: "task"}, with the expanded one followed by its sessions
-  // as {kind: "session"}. Quick add never shows sessions -- its cursor is
-  // for picking a task to restart.
-  readonly property var visibleItems: {
-    var out = []
-    for (var i = 0; i < visibleTasks.length; i++) {
-      var t = visibleTasks[i]
-      out.push({ kind: "task", task: t })
-      if (!quickAdding && expandedKey !== "" && Model.taskKey(t) === expandedKey) {
-        for (var j = 0; j < sessions.length; j++) out.push({ kind: "session", entry: sessions[j], task: t })
-      }
+  Process {
+    id: tasksProc
+    command: ["notch", "tasks", "-json"]
+    onExited: if (root.tasksPending) { root.tasksPending = false; Qt.callLater(root.loadTasks) }
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.recentTasks = Model.parseTasks(text)
     }
-    return out
   }
 
-  function itemKey(item) {
-    if (!item) return ""
-    return item.kind === "session" ? "s:" + item.entry.id : "t:" + Model.taskKey(item.task)
+  // A reload can drop the expanded row, or the entry the editor is on
+  // (deleted here or in the TUI): collapse it, or close the editor.
+  function _afterEntries() {
+    if (expandedKey !== "" && !days.some(function(d) { return d.rows.some(function(r) { return r.key === expandedKey }) }))
+      expandedKey = ""
+    if (editingTimer && editEntry && editEntryListed && !entryById(editEntry.id)) cancelEditTimer()
   }
 
-  // Every explicit cursor move goes through here, so selectedItemKey is
-  // updated even when the index itself doesn't change.
-  function setCursor(i) {
-    selectedIndex = i
-    selectedItemKey = itemKey(visibleItems[i])
+  function entryById(id) {
+    for (var i = 0; i < entries.length; i++) if (entries[i].id === id) return entries[i]
+    return null
   }
 
-  // Follow the highlighted item to its new position; only if it's gone
-  // (deleted, filtered out) fall back to clamping the old index.
-  onVisibleItemsChanged: {
-    pointerGate.reset()
-    if (visibleItems.length === 0) {
-      cursorActive = false
-      return
-    }
-    if (selectedItemKey !== "") {
-      for (var i = 0; i < visibleItems.length; i++) {
-        if (itemKey(visibleItems[i]) === selectedItemKey) {
-          selectedIndex = i
-          return
-        }
-      }
-    }
-    if (selectedIndex > visibleItems.length - 1) selectedIndex = visibleItems.length - 1
-    selectedItemKey = itemKey(visibleItems[selectedIndex])
+  // ---------- range ----------
+
+  function selectRange(id) {
+    if (id === "custom") { openCustom(); return }
+    closeCustom()
+    rangeId = id
+    expandedKey = ""
+    cursorActive = false
+    loadEntries()
   }
 
-  readonly property var cursorItem: cursorActive && selectedIndex < visibleItems.length
-    ? visibleItems[selectedIndex] : null
+  function openCustom() {
+    customOpen = true
+    customFromError = ""
+    customToError = ""
+    customFromField.text = customFrom
+    customToField.text = customTo
+    Qt.callLater(function() { customFromField.focusField() })
+  }
 
-  function isTaskActive(t) {
+  function closeCustom() {
+    if (!customOpen) return
+    customOpen = false
+    customFromError = ""
+    customToError = ""
+    shell.restoreFocus()
+  }
+
+  // The TUI's rules: either side can be left blank (open), a date is
+  // YYYY-MM-DD, and From can't be after To.
+  function applyCustom() {
+    var fromText = customFromField.text.trim()
+    var toText = customToField.text.trim()
+    var from = Model.parseDate(fromText)
+    var to = Model.parseDate(toText)
+    customFromError = fromText !== "" && from === "" ? "Use a date like 2026-12-01." : ""
+    customToError = toText !== "" && to === "" ? "Use a date like 2026-12-31." : ""
+    if (customFromError === "" && customToError === "" && from !== "" && to !== "" && from > to)
+      customToError = "Before the start."
+    if (customFromError !== "" || customToError !== "") return
+    customFrom = from
+    customTo = to
+    rangeId = "custom"
+    expandedKey = ""
+    cursorActive = false
+    closeCustom()
+    loadEntries()
+  }
+
+  // ---------- quick add ----------
+
+  function focusQuickAdd() {
+    closeCustom()
+    quickAdd.focusField()
+  }
+
+  function clearQuickAdd() {
+    quickAdd.text = ""
+    query = ""
+  }
+
+  // Quick add's keys. With text, ↑ ↓ move through the matches and the
+  // field keeps the keys (Enter starts the match). Empty, ↓ goes to the
+  // list and hands the keys back to the panel, so i, p, e and Delete act
+  // on the rows instead of typing into the field.
+  function quickAddKey(event) {
+    if (event.key === Qt.Key_Down) {
+      if (!searching) shell.restoreFocus()
+      moveCursor(1)
+      event.accepted = true
+    } else if (event.key === Qt.Key_Up) {
+      if (cursorActive && cursorKeys.indexOf(selectedKey) === 0) cursorActive = false
+      else moveCursor(-1)
+      event.accepted = true
+    } else if (event.key === Qt.Key_Escape) {
+      if (cursorActive) cursorActive = false
+      else if (query !== "") clearQuickAdd()
+      else shell.restoreFocus()
+      event.accepted = true
+    } else if (event.key === Qt.Key_Tab) { tabFromField(1); event.accepted = true }
+    else if (event.key === Qt.Key_Backtab) { tabFromField(-1); event.accepted = true }
+  }
+
+  function isTaskRunning(t) {
     return shell.running && t.projectId === shell.statusProjectId && t.task === shell.statusTask
   }
 
-  // One row's click/Enter: stop it if it's the one running, else start it.
-  function toggleTask(t) {
-    if (!t) return
-    if (isTaskActive(t)) shell.stopTimer()
-    else shell.startTask(t.projectId, t.task)
+  function startMatch(t) {
+    clearQuickAdd()
+    shell.restoreFocus()
+    if (!isTaskRunning(t)) shell.startTask(t.projectId, t.task)
   }
 
-  function moveCursor(dy) {
-    pointerGate.reset()
-    if (visibleItems.length === 0) return
-    if (!cursorActive) {
-      cursorActive = true
-      setCursor(dy < 0 ? visibleItems.length - 1 : 0)
-      return
-    }
-    setCursor(Math.max(0, Math.min(visibleItems.length - 1, selectedIndex + dy)))
+  // Enter in quick add: the match under the cursor, else the typed text
+  // (notch places "task @client/project" itself).
+  function submitQuickAdd() {
+    var l = cursorLine
+    if (l && l.kind === "task") { startMatch(l.task); return }
+    var text = query.trim()
+    if (text === "") return
+    clearQuickAdd()
+    shell.restoreFocus()
+    shell.startTaskByName("", "", text, "")
   }
 
-  // Enter/Space/click on an item: tasks start or stop; sessions aren't
-  // resumable on their own, so they do nothing.
-  function activateItem(item) {
-    if (item && item.kind === "task") toggleTask(item.task)
+  // ---------- rows ----------
+
+  function rowSeconds(row) {
+    return row.seconds + Model.runningSeconds(row.runningEntry, shell.nowMs)
   }
 
-  // → expands the task under the cursor; ← collapses, from the task or
-  // from any of its sessions (moving the cursor back up to the task).
+  function rowName(row) {
+    return row.task !== "" ? row.task : row.projectName
+  }
+
+  // The row's play button and Enter: stop it if it's the one running, else
+  // start its task again.
+  function toggleRow(row) {
+    if (row.runningEntry) shell.stopTimer()
+    else shell.startTask(row.projectId, row.task)
+  }
+
   function expandAtCursor(dx) {
-    var item = cursorItem
-    if (!item) return
-    var key = Model.taskKey(item.task)
+    var l = cursorLine
+    if (!l || (l.kind !== "row" && l.kind !== "session")) return
     if (dx > 0) {
-      if (item.kind === "task" && expandedKey !== key) expandTask(item.task)
-    } else if (expandedKey === key) {
-      if (item.kind === "session") {
-        for (var i = 0; i < visibleItems.length; i++) {
-          if (visibleItems[i].kind === "task" && Model.taskKey(visibleItems[i].task) === key) {
-            setCursor(i)
-            break
-          }
-        }
-      }
-      collapseTask()
+      if (l.kind === "row") expandedKey = l.row.key
+    } else if (expandedKey === l.row.key) {
+      expandedKey = ""
+      setCursor("r:" + l.row.key)
     }
   }
 
-  function expandTask(t) {
-    expandedKey = Model.taskKey(t)
-    expandedTask = t
-    sessions = []
-    refreshSessions()
+  function toggleExpand(row) {
+    expandedKey = expandedKey === row.key ? "" : row.key
   }
 
-  function collapseTask() {
-    expandedKey = ""
-    expandedTask = null
-    sessions = []
+  // e: a session, or a row of one session, opens the editor; a row of
+  // several opens its sessions to pick one; nothing selected edits the
+  // running timer.
+  function editAtCursor() {
+    var l = cursorLine
+    if (l && l.kind === "session") openEditEntry(l.entry)
+    else if (l && l.kind === "row") editRow(l.row)
+    else if (!l) openEditTimer()
   }
 
-  function toggleExpand(t) {
-    if (expandedKey === Model.taskKey(t)) collapseTask()
-    else expandTask(t)
+  function editRow(row) {
+    if (row.entries.length === 1) { openEditEntry(row.entries[0]); return }
+    expandedKey = row.key
+    setCursor("s:" + row.entries[0].id)
   }
 
-  function refreshSessions() {
-    if (!expandedTask || !shell.features.sessions) return
-    if (entriesProc.running) {
-      sessionsRefreshPending = true
-      return
+  function toggleBillingAtCursor(which) {
+    var l = cursorLine
+    if (!l) return
+    if (l.kind === "row") toggleBilling(l.row.entries, which)
+    else if (l.kind === "session") toggleBilling([l.entry], which)
+  }
+
+  function toggleBilling(list, which) {
+    if (!shell.features.billing) return
+    var t = Model.billingToggle(list, which)
+    if (t) shell.runAction(Model.eachEntryCommand("edit", t.ids, t.flags))
+  }
+
+  // The board's confirm: "Delete this entry?" and what goes; several
+  // sessions of one row go together.
+  function confirmDelete(list, row) {
+    if (list.length === 0) return
+    var name = "“" + (row ? rowName(row) : (list[0].task || list[0].projectName)) + "”"
+    var secs = 0
+    for (var i = 0; i < list.length; i++)
+      secs += list[i].endTime ? (list[i].durationSeconds || 0) : Model.runningSeconds(list[i], shell.nowMs)
+    var running = list.some(function(e) { return !e.endTime })
+    var msg
+    if (list.length === 1) {
+      var when = Model.formatSessionLabel(list[0].startTime, list[0].endTime, shell.nowMs).replace(/^(Today|Yesterday) /, function(m) { return m.toLowerCase() })
+      msg = name + ", " + when + ", " + Model.formatSeconds(secs) + "."
+    } else {
+      var day = Model.dayHeading(Model.startOfDayMs(Date.parse(list[0].startTime)), shell.nowMs)
+      day = day === "TODAY" || day === "YESTERDAY" ? day.toLowerCase() : day.charAt(0) + day.slice(1).toLowerCase()
+      msg = name + ", " + day + ", " + list.length + " sessions, " + Model.formatSeconds(secs) + "."
     }
-    sessionsRequestKey = expandedKey
-    entriesProc.command = ["notch", "entries", "-json", "--project", String(expandedTask.projectId),
-      "--task", expandedTask.task, "--limit", "20"]
-    entriesProc.running = true
+    if (running) msg += " Includes the running timer."
+    msg += " This can’t be undone."
+    shell.requestConfirm(msg, "Delete", Model.eachEntryCommand("delete", list.map(function(e) { return e.id })),
+      list.length === 1 ? "Delete this entry?" : "Delete these " + list.length + " entries?")
   }
 
-  // Edit form's project field suggestion pool, narrowed to whichever
-  // client is currently typed IF it exactly (case-insensitively) matches
-  // an existing client -- picking a real client actually shrinks the
-  // project list. A new (not-yet-existing) or blank client can't scope
-  // anything yet, so every project is offered instead of none.
+  // ---------- the editor ----------
+
+  property bool editingTimer: false
+  // The entry being edited, as it was when the editor opened, and whether
+  // it came from the list (so a reload without it closes the editor).
+  property var editEntry: null
+  property bool editEntryListed: false
+  readonly property bool editRunning: editEntry !== null && !editEntry.endTime
+  property string editClientText: ""
+  property string editProjectText: ""
+  property string editOrigClient: ""
+  property string editOrigProject: ""
+  property bool editingUncategorized: false
+  property bool editInvoiced: false
+  property bool editPaid: false
+  property string editTaskError: ""
+  property string editStartError: ""
+  property string editEndError: ""
+  property string editFormError: ""
+  // A save is with notch, and whether it failed.
+  property bool editSaving: false
+  property bool editSaveFailed: false
+
+  // The running entry, from the hero (BarWidget.editRunning).
+  function openEditTimer() {
+    if (!shell.running) return
+    var e = entryById(shell.statusEntryId)
+    if (!e) e = {
+      id: shell.statusEntryId, task: shell.statusTask, notes: shell.statusNotes, projectId: shell.statusProjectId,
+      projectName: shell.statusProjectName, clientName: shell.statusClientName, startTime: shell.statusStartTime,
+      invoiced: false, paid: false
+    }
+    openEditEntry(e)
+  }
+
+  function openEditEntry(e) {
+    if (!e || !(e.id > 0)) return
+    closeCustom()
+    clearQuickAdd()
+    editEntry = e
+    editEntryListed = entryById(e.id) !== null
+    var client = e.clientName || ""
+    var project = e.projectName || ""
+    // Quick add's catch-all opens blank, with the current value as the
+    // placeholder: blank keeps it.
+    editingUncategorized = client === "Uncategorized" && project === "General"
+    if (editingUncategorized) { client = ""; project = "" }
+    editOrigClient = client
+    editOrigProject = project
+    editClientText = client; editClientField.text = client
+    editProjectText = project; editProjectField.text = project
+    editTaskField.text = e.task || ""
+    editNotesField.text = e.notes || ""
+    editStartField.text = Model.formatClockTime(Date.parse(e.startTime))
+    editEndField.text = e.endTime ? Model.formatClockTime(Date.parse(e.endTime)) : ""
+    editInvoiced = !!e.invoiced
+    editPaid = !!e.paid
+    editTaskError = ""; editStartError = ""; editEndError = ""; editFormError = ""
+    editingTimer = true
+    Qt.callLater(function() { editTaskField.focusField() })
+  }
+
+  function cancelEditTimer() {
+    editSaving = false
+    editingTimer = false
+    editEntry = null
+    shell.restoreFocus()
+  }
+
+  // The client or project changed from what the editor opened with. Only
+  // then are --client-name/--project-name sent: re-sending an untouched
+  // pair would re-resolve it by name. Both blank isn't a move.
+  function _placementChanged(client, project) {
+    if (client === "" && project === "") return false
+    return client.toLowerCase() !== editOrigClient.toLowerCase()
+      || project.toLowerCase() !== editOrigProject.toLowerCase()
+  }
+
+  // The client's projects when the typed client is one, else all.
   readonly property var editMatchedClient: {
     var q = editClientText.trim().toLowerCase()
     if (q === "") return null
-    for (var i = 0; i < shell.allClients.length; i++) {
+    for (var i = 0; i < shell.allClients.length; i++)
       if (shell.allClients[i].name.toLowerCase() === q) return shell.allClients[i]
-    }
     return null
   }
-  // A changed client makes the project field's old value suspect: notch
-  // resolves --project-name *under the new client*, creating it there if
-  // it doesn't exist, so a leftover "Website" from the old client would
-  // quietly become a new "Website" project for the new one. So on every
-  // client edit: keep the project only if the new client has one by that
-  // name; otherwise clear it -- then fill in the client's project if it
-  // has exactly one, or restore the original if the client is back to
-  // what it was.
+  readonly property var editProjectOptions: editMatchedClient
+    ? shell.allProjects.filter(function(p) { return p.clientId === editMatchedClient.id })
+    : shell.allProjects
+
+  // A changed client makes the project suspect: notch resolves the project
+  // under the new client, creating it there. Keep it only if the client has
+  // it; else restore the original (client changed back) or the client's
+  // only project.
   function onEditClientChanged() {
     var client = editClientText.trim()
     var project = editProjectText.trim()
     var c = editMatchedClient
     var theirs = c ? shell.allProjects.filter(function(p) { return p.clientId === c.id }) : []
-
     if (project !== "") {
       var q = project.toLowerCase()
       if (theirs.some(function(p) { return p.name.toLowerCase() === q })) return
@@ -432,1019 +650,940 @@ Item {
     }
     if (client.toLowerCase() === editOrigClient.toLowerCase() && editOrigProject !== "") project = editOrigProject
     else if (theirs.length === 1) project = theirs[0].name
-
     editProjectText = project
     editProjectField.text = project
   }
 
-  // What a half-blank client/project pair will do once saved (see
-  // ResolveOrCreateProject). Only when the pair changed: an untouched pair
-  // isn't sent at all. A blank project makes the client's name double as
-  // the project's; a blank client matches the project by name across
-  // every client, or creates a client named after it.
-  readonly property string editProjectHint: {
-    if (!editingTimer || editMode === "session") return ""
+  // What a half-blank pair will do once saved (ResolveOrCreateProject).
+  readonly property string editPlacementHint: {
+    if (!editingTimer) return ""
     var client = editClientText.trim()
     var project = editProjectText.trim()
-    if (client === "" && project === "" && (editOrigClient !== "" || editOrigProject !== ""))
-      return "Both blank keeps the current client and project."
-    if (!_editPlacementChanged(client, project)) return ""
-    if (client !== "" && project === "")
-      return "No project picked: it'll go under a project named “" + client + "”."
+    if (!_placementChanged(client, project)) return ""
+    if (client !== "" && project === "") return "No project picked: it goes under a project named “" + client + "”."
     if (client === "" && project !== "")
-      return "No client picked: it'll go under an existing “" + project + "” project of any client, or a new client named “" + project + "”."
+      return "No client picked: it goes under an existing “" + project + "” project of any client, or a new client named “" + project + "”."
     return ""
   }
 
-  // Task mode: what saving will do. A rename/move that lands on another
-  // task already in the list merges into it (notch edit --from-* does
-  // that on its own); say so before saving. Only the loaded recent tasks
-  // can be checked, so a merge into an older task isn't announced.
-  readonly property string editTaskHint: {
-    if (editMode !== "task" || !editTarget) return ""
-    var t = editTarget
-    var newTask = editTaskText.trim() !== "" ? editTaskText.trim() : t.task
-    // Where notch will file it (ResolveOrCreateProject): unchanged stays
-    // put; a blank project takes the client's name; a blank client
-    // matches the project under any client.
+  readonly property string editDateLabel: editEntry
+    ? (function(d) { return Model._weekdays[d.getDay()] + " " + Model._months[d.getMonth()] + " " + d.getDate() })(new Date(Date.parse(editEntry.startTime)))
+    : ""
+
+  function submitEdit() {
+    if (editSaving) return
+    if (shell.actionBusy) { editFormError = "Still finishing the last change. Try again in a moment."; return }
+    var e = editEntry
+    var task = editTaskField.text.trim()
     var client = editClientText.trim()
     var project = editProjectText.trim()
-    var moved = _editPlacementChanged(client, project)
-    var newClient = (moved ? client : t.clientName).toLowerCase()
-    var newProject = (moved ? (project !== "" ? project : client) : t.projectName).toLowerCase()
-    for (var i = 0; i < recentTasks.length; i++) {
-      var o = recentTasks[i]
-      if (Model.taskKey(o) === Model.taskKey(t)) continue
-      var sameProject = moved ? o.projectName.toLowerCase() === newProject : o.projectId === t.projectId
-      var sameClient = newClient === "" || o.clientName.toLowerCase() === newClient
-      if (o.task === newTask && sameProject && sameClient) {
-        var n = o.entryCount || 0
-        return "Merges into the existing “" + _taskName(o) + "” (" + n + (n === 1 ? " session)." : " sessions).")
+    var notes = editNotesField.text.trim()
+    editTaskError = ""; editStartError = ""; editEndError = ""; editFormError = ""
+
+    var cmd = ["notch", "edit", "--id", String(e.id)]
+    if (task === "" && (e.task || "") !== "") editTaskError = "Enter what you're working on."
+    else if (task !== (e.task || "")) cmd.push("--task", task)
+    if (_placementChanged(client, project)) {
+      if (client !== "") cmd.push("--client-name", client)
+      if (project !== "") cmd.push("--project-name", project)
+    }
+
+    // Times on the entry's own day; an end before the start is the next
+    // day only for an entry that already ran past midnight.
+    var origStartMs = Date.parse(e.startTime)
+    var dayMs = Model.startOfDayMs(origStartMs)
+    var startMs = Model.parseClockTime(editStartField.text, dayMs, origStartMs)
+    if (isNaN(startMs)) editStartError = "Use a time like 9:05 AM or 14:30."
+    else if (Model.formatClockTime(startMs) === Model.formatClockTime(origStartMs)) startMs = origStartMs
+    else if (startMs > Date.now()) editStartError = "Can't be in the future."
+    else cmd.push("--start", Model.toRfc3339(startMs))
+    if (e.endTime && !isNaN(startMs)) {
+      var origEndMs = Date.parse(e.endTime)
+      var endMs = Model.parseClockTime(editEndField.text, dayMs, origEndMs)
+      if (isNaN(endMs)) editEndError = "Use a time like 9:40 AM or 15:10."
+      else {
+        var endChanged = Model.formatClockTime(endMs) !== Model.formatClockTime(origEndMs)
+        if (!endChanged) endMs = origEndMs
+        else if (endMs < startMs && Model.startOfDayMs(origEndMs) !== dayMs)
+          endMs = Model.parseClockTime(editEndField.text, Model.nextDayStartMs(dayMs), origEndMs)
+        if (endMs < startMs) editEndError = "Before the start"
+        else if (endMs > Date.now()) editEndError = "Can't be in the future."
+        else if (endChanged) cmd.push("--end", Model.toRfc3339(endMs))
       }
     }
-    var count = (t.entryCount || 0) + (isTaskActive(t) ? 1 : 0)
-    return count === 1 ? "Applies to its one session." : "Applies to all " + count + " sessions."
-  }
-
-  readonly property string editTitle: {
-    if (editMode === "task" && editTarget) return "Edit “" + _taskName(editTarget) + "”"
-    if (editMode === "session" && editTarget)
-      return "Edit session · " + Model.formatSessionLabel(editTarget.entry.startTime, editTarget.entry.endTime, shell.nowMs)
-    return ""
-  }
-
-  readonly property var editProjectOptions: editMatchedClient
-    ? shell.allProjects.filter(function(p) { return p.clientId === editMatchedClient.id })
-    : shell.allProjects
-
-  function refreshTasks() {
-    if (!tasksProc.running) tasksProc.running = true
-  }
-
-  // Quick add: "+" on the recent-timers list opens one inline, editable
-  // row -- no client/project decision up front, just a task name and Enter.
-  function openQuickAdd() {
-    quickAdding = true
-    // Imperative, not `text: root.quickAddTaskText` on the field itself --
-    // see openEditTimer()'s own comment (same reasoning applies here: a
-    // persistent binding gets silently severed by the field's own
-    // onTextChanged the moment you type into it).
-    quickAddField.text = ""
-    quickAddQuery = ""
-    cursorActive = false
-    collapseTask()
-    Qt.callLater(function() { quickAddField.forceActiveFocus() })
-  }
-
-  function cancelQuickAdd() {
-    quickAdding = false
-    quickAddQuery = ""
-    cursorActive = false
-    restoreListFocus()
-  }
-
-  // Back to the shell's key holder after an inline editor closes -- the
-  // hidden field would otherwise keep focus, and Delete/Backspace (plus
-  // everything keyCatcher handles) would stop reaching the list.
-  function restoreListFocus() {
-    shell.restoreFocus()
-  }
-
-  // Enter in quick add: a row picked with the arrow keys restarts that
-  // existing task (client/project and all); otherwise the typed text
-  // starts a new one on Uncategorized, as before.
-  function submitQuickAdd() {
-    if (cursorItem && cursorItem.kind === "task") {
-      var picked = cursorItem.task
-      cancelQuickAdd()
-      // Already running: nothing to restart, and toggling would stop it.
-      if (!isTaskActive(picked)) toggleTask(picked)
+    if (notes !== (e.notes || "").trim()) cmd.push("--notes", notes)
+    if (shell.features.billing && !editRunning) {
+      if (editInvoiced !== !!e.invoiced) cmd.push("--invoiced=" + editInvoiced)
+      if (editPaid !== !!e.paid) cmd.push("--paid=" + editPaid)
+    }
+    if (editTaskError !== "" || editStartError !== "" || editEndError !== "") {
+      Qt.callLater(function() {
+        if (root.editTaskError !== "") editTaskField.focusField()
+        else if (root.editStartError !== "") editStartField.focusField()
+        else editEndField.focusField()
+      })
       return
     }
-    var task = quickAddField.text.trim()
-    if (task === "") return
-    shell.startTaskByName("", "", task, "")
-    cancelQuickAdd()
-  }
-
-  // Shared by all three edit modes. Fields' own `text` is set
-  // imperatively here and nowhere else declaratively: a plain
-  // `text: root.editXxxText` binding on the field itself gets silently
-  // severed the moment its own onTextChanged assigns back to
-  // root.editXxxText, which happens on every keystroke -- after that, an
-  // external write (like this pre-fill, or the project field's own
-  // "picking a project also fills in its client" cross-write) would update
-  // state used at submit time without the visible field ever showing it.
-  // This bit an earlier version of the Add Timer form this replaced.
-  function _openEdit(mode, target, task, client, project, notes, start, end) {
-    quickAdding = false
-    editMode = mode
-    editTarget = target
-    editError = ""
-    editingTimer = true
-    editingUncategorized = client === "Uncategorized" && project === "General"
-    if (editingUncategorized) {
-      client = ""
-      project = ""
-    }
-    editOrigClient = client
-    editOrigProject = project
-    editTaskText = task; editTaskField.text = task
-    editClientText = client; editClientField.text = client
-    editProjectText = project; editProjectField.text = project
-    editNotesText = notes; editNotesField.text = notes
-    editStartText = start; editStartField.text = start
-    editEndText = end; editEndField.text = end
-  }
-
-  // The running entry -- "notch edit" defaults to it when no --id is
-  // given. Pre-fills from the live status so re-submitting an unedited
-  // field is a no-op. Focus lands on Client, not Task: editing the running
-  // entry is almost always assigning a client/project after a quick add.
-  function openEditTimer() {
-    if (!shell.running) return
-    _openEdit("running", { entryId: shell.statusEntryId, task: shell.statusTask, notes: shell.statusNotes },
-      shell.statusTask, shell.statusClientName, shell.statusProjectName, shell.statusNotes, "", "")
-    // Same Qt.callLater-after-becoming-visible idiom qs.Ui's own
-    // SearchableDropdown uses to focus its search field on open.
-    Qt.callLater(function() { editClientField.focusField() })
-  }
-
-  // A whole task row: rename it and/or move it to another client/project,
-  // for every session at once.
-  function openEditTask(t) {
-    _openEdit("task", t, t.task, t.clientName || "", t.projectName || "", "", "", "")
-    Qt.callLater(function() { editTaskField.forceActiveFocus() })
-  }
-
-  // One session: its start/end times (on the session's own day; an end
-  // earlier than the start is the next day only for a session that
-  // already ran past midnight) and notes.
-  function openEditSession(entry, t) {
-    var startMs = Date.parse(entry.startTime)
-    var endText = entry.endTime ? Model.formatClockTime(Date.parse(entry.endTime)) : ""
-    _openEdit("session", { entry: entry, task: t }, "", "", "", entry.notes || "",
-      Model.formatClockTime(startMs), endText)
-    Qt.callLater(function() { editStartField.forceActiveFocus() })
-  }
-
-  // `e`: edit whatever the cursor is on; with nothing selected, the
-  // running entry (same as clicking the hero).
-  function editAtCursor() {
-    var item = cursorItem
-    // Editing a whole task or a session's times needs notch v0.10.0.
-    if (item && !shell.features.editTask) item = null
-    if (item && item.kind === "task") openEditTask(item.task)
-    else if (item && item.kind === "session") openEditSession(item.entry, item.task)
-    else openEditTimer()
-  }
-
-  function cancelEditTimer() {
-    editingTimer = false
-    restoreListFocus()
-  }
-
-  // Whether the client/project fields differ from what the form opened
-  // with. Only then are --client-name/--project-name sent: re-sending an
-  // untouched pair would re-resolve the project by name, which can land on
-  // another client's same-named project.
-  // Both blank isn't a move: notch has no way to send an entry back to
-  // Uncategorized, so nothing would be sent and nothing would change.
-  function _editPlacementChanged(clientName, projectName) {
-    if (clientName === "" && projectName === "") return false
-    return clientName.toLowerCase() !== editOrigClient.toLowerCase()
-      || projectName.toLowerCase() !== editOrigProject.toLowerCase()
-  }
-
-  function submitEditTimer() {
-    if (shell.actionBusy) { editError = "Still finishing the last change. Try again in a moment."; return }
-    var clientName = editClientText.trim()
-    var projectName = editProjectText.trim()
-    var task = editTaskText.trim()
-    var notes = editNotesText.trim()
-    var moved = editMode !== "session" && _editPlacementChanged(clientName, projectName)
-    var cmd
-
-    if (editMode === "task") {
-      var t = editTarget
-      var renamed = task !== "" && task !== t.task
-      if (!renamed && !moved) { cancelEditTimer(); return }
-      cmd = ["notch", "edit", "--from-project", String(t.projectId), "--from-task", t.task]
-      if (renamed) cmd.push("--task", task)
-      if (moved && clientName) cmd.push("--client-name", clientName)
-      if (moved && projectName) cmd.push("--project-name", projectName)
-      pendingRename = {
-        oldKey: Model.taskKey(t),
-        newTask: renamed ? task : t.task,
-        // Where the row should come back: its own project when it wasn't
-        // moved, else matched by name (notch resolves the id).
-        projectId: moved ? 0 : t.projectId,
-        projectName: projectName !== "" ? projectName : clientName,
-        clientName: clientName
-      }
-    } else if (editMode === "session") {
-      var e = editTarget.entry
-      var origStartMs = Date.parse(e.startTime)
-      var dayMs = Model.startOfDayMs(origStartMs)
-      var startMs = Model.parseClockTime(editStartText, dayMs, origStartMs)
-      if (isNaN(startMs)) { editError = "Start: use a time like 9:05 AM or 14:30."; return }
-      cmd = ["notch", "edit", "--id", String(e.id)]
-      // Only send what changed: re-sending an untouched start would round
-      // it to the minute.
-      if (Model.formatClockTime(startMs) !== Model.formatClockTime(origStartMs)) {
-        cmd.push("--start", Model.toRfc3339(startMs))
-      } else {
-        startMs = origStartMs
-      }
-      if (e.endTime) {
-        var origEndMs = Date.parse(e.endTime)
-        var endMs = Model.parseClockTime(editEndText, dayMs, origEndMs)
-        if (isNaN(endMs)) { editError = "End: use a time like 9:40 AM or 15:10."; return }
-        if (Model.formatClockTime(endMs) === Model.formatClockTime(origEndMs)) {
-          endMs = origEndMs
-        } else {
-          // An end earlier than the start is read as the next day only for
-          // a session that already ran past midnight. Otherwise it's most
-          // likely a typo (5:30 meant as PM), and moving it a day would
-          // quietly save a ~20 hour session.
-          if (endMs < startMs && Model.startOfDayMs(origEndMs) !== dayMs) {
-            endMs = Model.parseClockTime(editEndText, Model.nextDayStartMs(dayMs), origEndMs)
-          }
-          cmd.push("--end", Model.toRfc3339(endMs))
-        }
-        if (endMs < startMs) { editError = "The end is before the start."; return }
-        if (endMs > Date.now()) { editError = "The end can't be in the future."; return }
-      }
-      if (startMs > Date.now()) { editError = "The start can't be in the future."; return }
-      if (notes !== (e.notes || "").trim()) cmd.push("--notes", notes)
-    } else {
-      // Pinned to the entry the form opened on: plain "notch edit" would
-      // edit whatever is running at save time.
-      var entryId = editTarget && editTarget.entryId ? editTarget.entryId : 0
-      cmd = entryId > 0 ? ["notch", "edit", "--id", String(entryId)] : ["notch", "edit"]
-      if (moved && clientName) cmd.push("--client-name", clientName)
-      if (moved && projectName) cmd.push("--project-name", projectName)
-      if (task && task !== editTarget.task) cmd.push("--task", task)
-      // Sent only when changed, and then even if empty -- an explicit
-      // --notes "" is how notch clears notes.
-      if (notes !== editTarget.notes.trim()) cmd.push("--notes", notes)
-    }
-
-    editError = ""
+    if (cmd.length <= 4) { cancelEditTimer(); return }
+    // Stays open until notch answers (Connections: onRefreshed).
+    editSaving = true
+    editSaveFailed = false
     shell.runAction(cmd)
-    editingTimer = false
-    restoreListFocus()
   }
 
-  // The shell's one confirm (NotchConfirm, Cancel pre-selected) runs cmd
-  // once confirmed. Any inline editor closes first.
-  function openDeleteConfirm(message, confirmText, cmd) {
-    quickAdding = false
-    quickAddQuery = ""
-    editingTimer = false
-    shell.requestConfirm(message, confirmText, cmd)
+  function deleteFromEditor() {
+    if (!editEntry || !shell.features.delete) return
+    confirmDelete([editEntry], null)
   }
 
-  function _taskName(t) {
-    return t.task !== "" ? t.task : t.projectName
+  // Tab and Shift+Tab inside the editor, in reading order.
+  function _editorStops() {
+    return [editBack, editTaskField, editClientField, editProjectField, editStartField, editEndField,
+      editNotesField, invoicedSwitch, paidSwitch, editSave, editCancel, editDelete]
+      .filter(function(s) { return s.visible && s.enabled })
   }
 
-  // Delete key: acts on whatever the cursor (hover or arrows) is on -- a
-  // whole task row, or one session of an expanded row. Returns false when
-  // there's nothing under the cursor, so the shell can offer to discard
-  // the running entry instead (pointer over the hero).
-  function deleteAtCursor() {
-    if (!shell.features.delete) return false
-    var item = cursorItem
-    if (item && item.kind === "task") {
-      var t = item.task
-      var active = isTaskActive(t)
-      // tasks -json counts finished entries only; the running one is extra.
-      var count = (t.entryCount || 0) + (active ? 1 : 0)
-      var total = Model.formatSeconds((t.totalSeconds || 0) + (active ? shell.elapsedSeconds : 0))
-      var msg = count > 1
-        ? "Delete “" + _taskName(t) + "” and all " + count + " of its sessions (" + total + ")?"
-        : "Delete “" + _taskName(t) + "” (" + total + ")?"
-      var inv = t.invoicedCount || 0
-      var paid = t.paidCount || 0
-      if (inv > 0) msg += " " + (inv === 1 ? "1 is invoiced" : inv + " are invoiced") + (paid > 0 ? " (" + paid + " paid)." : ".")
-      if (active) msg += " Includes the running timer."
-      openDeleteConfirm(msg, "Delete", ["notch", "delete", "--project", String(t.projectId), "--task", t.task])
-    } else if (item && item.kind === "session") {
-      var e = item.entry
-      var sessionRunning = !e.endTime
-      var secs = sessionRunning ? shell.elapsedSeconds : (e.durationSeconds || 0)
-      var smsg = "Delete the " + Model.formatSessionLabel(e.startTime, e.endTime, shell.nowMs)
-        + " session of “" + _taskName(item.task) + "” (" + Model.formatSeconds(secs) + ")?"
-      if (e.paid) smsg += " It's been paid."
-      else if (e.invoiced) smsg += " It's invoiced."
-      if (sessionRunning) smsg += " This is the running timer."
-      openDeleteConfirm(smsg, "Delete", ["notch", "delete", "--id", String(e.id)])
-    } else {
-      return false
-    }
+  function editorTab(direction) {
+    var stops = _editorStops()
+    var i = _stopIndex(stops)
+    i = i < 0 ? 0 : (i + (direction < 0 ? -1 : 1) + stops.length) % stops.length
+    _focusStop(stops[i])
+  }
+
+  // The shell's restoreFocus while the editor is open (a delete confirm
+  // over it closed): back to Delete, which opened it.
+  function focusEditor() {
+    if (!editingTimer) return false
+    if (editDelete.visible) editDelete.forceActiveFocus()
+    else editTaskField.focusField()
     return true
   }
 
-  Process {
-    id: tasksProc
-    command: ["notch", "tasks", "-json"]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var incoming = Model.parseTasks(text)
-        var previous = root.recentTasks
-        // Only once the edit has actually landed (the old key is gone) --
-        // a refresh that raced ahead of the write would otherwise drop the
-        // row. Then the expanded row, the pin, and the highlight follow
-        // the task to its new key.
-        var pr = root.pendingRename
-        if (pr && !incoming.some(function(t) { return Model.taskKey(t) === pr.oldKey })) {
-          root.pendingRename = null
-          if (!root.tasksNeedFreshSort) {
-            var renamed = Model.applyTaskRename(previous, incoming, pr)
-            previous = renamed.previous
-            if (renamed.newKey !== "") {
-              if (root.expandedKey === pr.oldKey) {
-                root.expandedKey = renamed.newKey
-                root.expandedTask = incoming.filter(function(t) { return Model.taskKey(t) === renamed.newKey })[0]
-              }
-              if (root.lastActiveKey === pr.oldKey) root.lastActiveKey = renamed.newKey
-              if (root.selectedItemKey === "t:" + pr.oldKey) root.selectedItemKey = "t:" + renamed.newKey
-            }
-          }
-        }
-        root.recentTasks = root.tasksNeedFreshSort
-          ? incoming
-          : Model.reorderTasksInPlace(previous, incoming)
-        root.tasksNeedFreshSort = false
-        // The expanded row's sessions may have changed too (a delete, a
-        // start/stop, an edit in the TUI); collapse it if the task itself
-        // is gone, e.g. after deleting the whole task.
-        if (root.expandedKey !== "") {
-          var stillThere = root.displayedTasks.some(function(t) { return Model.taskKey(t) === root.expandedKey })
-          if (stillThere) root.refreshSessions()
-          else root.collapseTask()
-        }
-      }
-    }
-  }
-
-  Process {
-    id: entriesProc
-    onExited: {
-      if (root.sessionsRefreshPending) {
-        root.sessionsRefreshPending = false
-        Qt.callLater(root.refreshSessions)
-      }
-    }
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        if (root.sessionsRequestKey !== root.expandedKey) return
-        var parsed = Model.parseEntries(text)
-        if (parsed.length === 0) root.collapseTask()
-        else root.sessions = parsed
-      }
-    }
-  }
+  // ---------- the list ----------
 
   Column {
-    id: column
+    id: listColumn
     width: parent.width
-    spacing: Style.space(14)
+    visible: !root.editingTimer
+    spacing: Style.spacing.panelGap
 
-    // ---------- Edit form: running entry, task, or session ----------
-    // Opened by clicking heroLabels (the running entry) or with `e` on
-    // a task row or session -- see editMode for which fields each
-    // shows. It sits here, under the hero, rather than inline under
-    // the row, with a title saying what's being edited.
-    //
-    // Same card framing as the old up-front Add Timer form this
-    // replaced (BorderSurface, subtle low-alpha wash -- see its own
-    // comment for why not a hover-fill token), just applied to editing
-    // instead of creating. Field order still task/client/project/notes
-    // for consistency with the TUI's own layout, even though task is
-    // usually already right coming out of quick-add.
-    BorderSurface {
+    // Range chips. Hidden while quick add has text: the matches replace
+    // the list.
+    Row {
+      id: chipRow
+      visible: !root.searching && root.shell.features.entriesRange
+      spacing: Style.space(2)
+
+      Repeater {
+        id: chipRepeater
+        model: Model.timerRanges
+        NotchChip {
+          required property var modelData
+          theme: root.theme
+          text: modelData.label
+          checked: root.customOpen ? modelData.id === "custom" : root.rangeId === modelData.id
+          accessibleDescription: "Key " + modelData.key
+          tooltipText: modelData.label + " (" + modelData.key + ")"
+          onClicked: root.selectRange(modelData.id)
+        }
+      }
+    }
+
+    // Custom: From and To, each optional.
+    Column {
       width: parent.width
-      visible: root.editingTimer
-      radius: Style.cornerRadius
-      color: Qt.rgba(root.theme.foreground.r, root.theme.foreground.g, root.theme.foreground.b, 0.06)
-      borderSpec: Border.controlSpec("normal", root.theme.foreground, Commons.Color.accent)
-      implicitHeight: editForm.implicitHeight + Style.space(20)
+      visible: root.customOpen
+      spacing: Style.spacing.lg
 
-      Column {
-        id: editForm
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: Style.space(10)
-        spacing: Style.space(8)
+      Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Escape) { root.closeCustom(); event.accepted = true }
+        else if (event.key === Qt.Key_Tab) { root.tabFromField(1); event.accepted = true }
+        else if (event.key === Qt.Key_Backtab) { root.tabFromField(-1); event.accepted = true }
+      }
 
-        // Escape cancels the form instead of closing the whole popout
-        // (PanelKeyCatcher's own Escape-closes-panel handling is
-        // blocked for as long as this is open -- see keyCatcher.blocked
-        // above). Standard QtQuick key bubbling: an unaccepted key
-        // event from whichever field has focus propagates up through
-        // its ancestors, so this doesn't need focus itself.
-        Keys.onPressed: function(event) {
-          if (event.key === Qt.Key_Escape) {
-            root.cancelEditTimer()
-            event.accepted = true
+      Row {
+        width: parent.width
+        spacing: Style.spacing.xxl
+
+        NotchField {
+          id: customFromField
+          theme: root.theme
+          width: (parent.width - parent.spacing) / 2
+          label: "From"
+          placeholderText: "2026-12-01"
+          hintText: "Blank: from the first entry"
+          errorText: root.customFromError
+          onAccepted: root.applyCustom()
+        }
+
+        NotchField {
+          id: customToField
+          theme: root.theme
+          width: (parent.width - parent.spacing) / 2
+          label: "To"
+          placeholderText: "2026-12-31"
+          hintText: "Blank: to the last entry"
+          errorText: root.customToError
+          onAccepted: root.applyCustom()
+        }
+      }
+
+      Row {
+        width: parent.width
+        spacing: Style.spacing.lg
+
+        NotchButton {
+          id: customApply
+          theme: root.theme
+          width: (parent.width - parent.spacing) / 2
+          variant: "primary"
+          bold: true
+          text: "Apply"
+          onClicked: root.applyCustom()
+        }
+
+        NotchButton {
+          id: customCancel
+          theme: root.theme
+          width: (parent.width - parent.spacing) / 2
+          text: "Cancel"
+          onClicked: root.closeCustom()
+        }
+      }
+    }
+
+    // Quick add: a field with a plus, as on the board.
+    NotchField {
+      id: quickAdd
+      theme: root.theme
+      width: parent.width
+      showLabel: false
+      label: "Start a timer"
+      placeholderText: "Start a timer… (n)"
+      onTextEdited: function(t) {
+        root.query = t
+        root.cursorActive = false
+      }
+      onAccepted: root.submitQuickAdd()
+
+      Binding {
+        target: quickAdd.input
+        property: "leftPadding"
+        value: Style.spacing.xxl + root.theme.fontIcon + Style.spacing.controlGap
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        text: "󰐕"
+        color: root.theme.text
+        font.family: root.theme.fontFamily
+        font.pixelSize: root.theme.fontIcon
+        x: Style.spacing.xxl
+        y: (root.theme.target - height) / 2
+        Accessible.ignored: true
+      }
+
+      Keys.onPressed: function(event) { root.quickAddKey(event) }
+    }
+
+    // An older notch: no ranges.
+    Text {
+      visible: !root.searching && !root.shell.features.entriesRange
+      width: parent.width
+      textFormat: Text.PlainText
+      text: "The range list needs notch v0.11.0 or later. Run notch upgrade to get it."
+      color: root.theme.dim
+      font.family: root.theme.fontFamily
+      font.pixelSize: root.theme.fontSmall
+      wrapMode: Text.Wrap
+    }
+
+    // Nothing in the range.
+    Text {
+      visible: !root.searching && root.shell.features.entriesRange && root.entriesLoaded && root.days.length === 0
+      width: parent.width
+      textFormat: Text.PlainText
+      text: "No entries for this range."
+      color: root.theme.dim
+      font.family: root.theme.fontFamily
+      font.pixelSize: root.theme.fontSmall
+      wrapMode: Text.Wrap
+    }
+
+    Column {
+      id: list
+      width: parent.width
+      spacing: Style.space(2)
+      Accessible.role: root.searching ? Accessible.List : Accessible.List
+      Accessible.name: root.searching ? "Matching tasks" : "Entries"
+
+      // Rows are rebuilt on every reload, and a row made under a resting
+      // pointer gets a hover of its own: only real pointer movement moves
+      // the cursor, or a reload would take the keyboard's selection.
+      PointerMoveGate {
+        id: pointerGate
+        referenceItem: list.Window.contentItem
+      }
+
+      Repeater {
+        model: root.lines
+
+        Item {
+          id: line
+          required property var modelData
+          readonly property string kind: modelData.kind
+          readonly property bool isDay: kind === "day"
+          readonly property bool isSession: kind === "session"
+          readonly property bool isTask: kind === "task"
+          readonly property var row: modelData.row || null
+          readonly property var entry: modelData.entry || null
+          readonly property var task: modelData.task || null
+          readonly property bool selected: root.cursorActive && root.selectedKey === modelData.key
+          readonly property bool running: kind === "row" ? row.runningEntry !== null
+            : isSession ? !entry.endTime
+            : isTask ? root.isTaskRunning(task) : false
+          readonly property bool expanded: kind === "row" && root.expandedKey === row.key
+          // Row actions replace the time while the row has the cursor.
+          readonly property bool showActions: selected && (kind === "row" || isSession)
+          readonly property int seconds: kind === "row" ? root.rowSeconds(row)
+            : isSession ? (entry.endTime ? (entry.durationSeconds || 0) : Model.runningSeconds(entry, root.shell.nowMs))
+            : isTask ? (task.totalSeconds || 0) + (running ? root.shell.elapsedSeconds : 0) : 0
+          readonly property var status: kind === "row" ? Model.rowStatus(row.entries)
+            : isSession ? Model.entryStatus(entry)
+            : isTask ? (running ? { kind: "running", text: "▶ Running" } : Model.taskStatus(task)) : null
+          readonly property string title: kind === "row" ? root.rowName(row)
+            : isTask ? (task.task !== "" ? task.task : task.projectName) : ""
+          readonly property string meta: {
+            var t = kind === "row" ? row : task
+            if (!t) return ""
+            return t.task !== "" ? ((t.clientName ? t.clientName + " › " : "") + t.projectName) : (t.clientName || "")
+          }
+
+          width: list.width
+          height: isDay ? dayHeader.implicitHeight + Style.spacing.xxl + Style.spacing.sm
+            : isSession ? root.theme.target
+            : Math.max(root.theme.heroButton, labels.implicitHeight + Style.spacing.lg * 2)
+
+          Accessible.role: isDay ? Accessible.Heading : Accessible.ListItem
+          Accessible.name: isDay ? dayTitle.text + ", " + daySub.text
+            : isSession ? sessionLabel.text + ", " + Model.formatSeconds(seconds) + ", " + status.text.slice(2)
+            : title + ", " + meta + ", " + Model.formatSeconds(seconds) + ", " + status.text.slice(2)
+
+          onSelectedChanged: if (selected) root.shell.ensureVisible(line)
+
+          // ----- day heading: TODAY · 4:13:46 · $520.03 -----
+          Item {
+            id: dayHeader
+            visible: line.isDay
+            anchors.fill: parent
+            implicitHeight: Math.max(dayTitle.implicitHeight, daySub.implicitHeight)
+
+            Text {
+              id: dayTitle
+              anchors.left: parent.left
+              anchors.leftMargin: Style.spacing.sm
+              anchors.bottom: parent.bottom
+              anchors.bottomMargin: Style.spacing.sm
+              textFormat: Text.PlainText
+              text: line.isDay ? Model.dayHeading(line.modelData.day.dayMs, root.shell.nowMs) : ""
+              color: root.theme.text
+              font.family: root.theme.fontFamily
+              font.pixelSize: root.theme.fontCaption
+              font.bold: true
+              font.letterSpacing: root.theme.capsSpacing
+            }
+
+            Text {
+              id: daySub
+              anchors.right: parent.right
+              anchors.rightMargin: Style.spacing.sm
+              anchors.baseline: dayTitle.baseline
+              textFormat: Text.PlainText
+              text: {
+                if (!line.isDay) return ""
+                var d = line.modelData.day
+                var run = d.runningEntry
+                var secs = d.seconds + Model.runningSeconds(run, root.shell.nowMs)
+                var earned = d.earned + (run ? Model.earnedFor(Model.runningSeconds(run, root.shell.nowMs), run.hourlyRate) : 0)
+                return Model.daySubtotal(secs, earned, d.hasRate)
+              }
+              color: root.theme.dim
+              font.family: root.theme.fontFamily
+              font.pixelSize: root.theme.fontCaption
+            }
+          }
+
+          // ----- rows, sessions and matches -----
+
+          HoverHandler {
+            id: hover
+            enabled: !line.isDay
+            onPointChanged: {
+              if (!hovered || !root.pointerGate_moved(line, point.position)) return
+              root.setCursor(line.modelData.key)
+            }
+            onHoveredChanged: if (!hovered && line.selected && !root.quickAddFocused) root.cursorActive = false
+          }
+
+          Rectangle {
+            visible: !line.isDay
+            anchors.fill: parent
+            anchors.leftMargin: line.isSession ? root.theme.target : 0
+            color: line.selected ? root.theme.hoverFill
+              : line.running ? root.theme.selectedFill : "transparent"
+          }
+
+          FocusRing {
+            theme: root.theme
+            anchors.fill: parent
+            anchors.leftMargin: line.isSession ? root.theme.target : 0
+            visible: line.selected
+          }
+
+          // Sessions hang off a rule under their row's play button.
+          Rectangle {
+            visible: line.isSession
+            x: root.theme.target
+            width: 1
+            height: parent.height
+            color: root.theme.line
+          }
+
+          NotchButton {
+            id: playButton
+            visible: line.kind === "row" || line.isTask
+            theme: root.theme
+            variant: "plain"
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: line.running ? "󰓛" : "󰐊"
+            foreground: root.ink(line.running ? root.theme.success : root.theme.text, line)
+            accessibleName: (line.running ? "Stop " : "Start ") + line.title
+            tooltipText: accessibleName
+            activeFocusOnTab: false
+            onClicked: line.isTask ? root.startMatch(line.task) : root.toggleRow(line.row)
+          }
+
+          Column {
+            id: labels
+            visible: line.kind === "row" || line.isTask
+            anchors.left: playButton.right
+            anchors.right: line.showActions ? actions.left : timeBlock.left
+            anchors.rightMargin: Style.spacing.lg
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(2)
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: line.title
+              color: root.theme.text
+              font.family: root.theme.fontFamily
+              font.pixelSize: root.theme.fontBody
+              font.bold: true
+              elide: Text.ElideRight
+            }
+
+            Text {
+              width: parent.width
+              visible: text !== ""
+              textFormat: Text.PlainText
+              text: line.meta
+              color: root.ink(root.theme.dim, line)
+              font.family: root.theme.fontFamily
+              font.pixelSize: root.theme.fontCaption
+              elide: Text.ElideRight
+            }
+          }
+
+          Text {
+            id: sessionLabel
+            visible: line.isSession
+            anchors.left: parent.left
+            anchors.leftMargin: root.theme.target + Style.spacing.xxl
+            anchors.right: line.showActions ? actions.left : sessionStatus.left
+            anchors.rightMargin: Style.spacing.lg
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: line.isSession ? Model.formatSessionLabel(line.entry.startTime, line.entry.endTime, root.shell.nowMs) : ""
+            color: root.theme.text
+            font.family: root.theme.fontFamily
+            font.pixelSize: root.theme.fontSmall
+            elide: Text.ElideRight
+          }
+
+          Text {
+            id: sessionStatus
+            visible: line.isSession && !line.showActions
+            anchors.right: sessionTime.left
+            anchors.rightMargin: Style.spacing.lg
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: line.status ? line.status.text : ""
+            color: root.ink(root.statusColor(line.status), line)
+            font.family: root.theme.fontFamily
+            font.pixelSize: root.theme.fontCaption
+          }
+
+          Text {
+            id: sessionTime
+            visible: line.isSession && !line.showActions
+            anchors.right: sessionEdit.left
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: Model.formatSeconds(line.seconds)
+            color: root.ink(root.theme.dim, line)
+            font.family: root.theme.fontFamily
+            font.pixelSize: root.theme.fontSmall
+          }
+
+          // A session's own edit button, always there, as on the board.
+          NotchButton {
+            id: sessionEdit
+            visible: line.isSession && !line.showActions
+            theme: root.theme
+            variant: "plain"
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: "󰏫"
+            accessibleName: "Edit session " + sessionLabel.text
+            tooltipText: "Edit session (e)"
+            activeFocusOnTab: false
+            onClicked: root.openEditEntry(line.entry)
+          }
+
+          // Time and status, or the row actions in their place.
+          Column {
+            id: timeBlock
+            visible: (line.kind === "row" || line.isTask) && !line.showActions
+            anchors.right: chevron.visible ? chevron.left : parent.right
+            anchors.rightMargin: Style.spacing.sm
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(3)
+
+            Text {
+              anchors.right: parent.right
+              textFormat: Text.PlainText
+              text: Model.formatSeconds(line.seconds)
+              color: root.ink(line.running ? root.theme.success : root.theme.text, line)
+              font.family: root.theme.fontFamily
+              font.pixelSize: root.theme.fontBody
+              font.bold: line.running
+            }
+
+            Text {
+              anchors.right: parent.right
+              textFormat: Text.PlainText
+              text: line.status ? line.status.text : ""
+              color: root.ink(root.statusColor(line.status), line)
+              font.family: root.theme.fontFamily
+              font.pixelSize: root.theme.fontCaption
+            }
+          }
+
+          Row {
+            id: actions
+            visible: line.showActions
+            anchors.right: line.isSession ? parent.right : chevron.left
+            anchors.verticalCenter: parent.verticalCenter
+
+            readonly property var targets: line.isSession ? [line.entry] : (line.row ? line.row.entries : [])
+            readonly property var invoiceToggle: Model.billingToggle(targets, "invoiced")
+            readonly property var paidToggle: Model.billingToggle(targets, "paid")
+
+            NotchButton {
+              visible: root.shell.features.billing
+              theme: root.theme
+              variant: "plain"
+              iconText: "󰈙"
+              enabled: actions.invoiceToggle !== null
+              checkable: true
+              checked: actions.invoiceToggle !== null && !actions.invoiceToggle.on
+              checkedFill: "transparent"
+              checkedForeground: root.ink(root.theme.accentText, line)
+
+              // On is a bar under the icon as well as its colour, so it
+              // never rests on colour alone (WCAG 1.4.1).
+              Rectangle {
+                objectName: "checkedMark"
+                visible: parent.checked
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Style.spacing.md
+                width: root.theme.fontIcon
+                height: root.theme.focusWidth
+                color: parent.checkedForeground
+              }
+              accessibleName: "Toggle invoiced (i)"
+              tooltipText: actions.invoiceToggle === null ? "Stop the timer before invoicing it." : "Toggle invoiced (i)"
+              activeFocusOnTab: false
+              onClicked: root.toggleBilling(actions.targets, "invoiced")
+            }
+
+            NotchButton {
+              visible: root.shell.features.billing
+              theme: root.theme
+              variant: "plain"
+              iconText: "󰄬"
+              enabled: actions.paidToggle !== null
+              checkable: true
+              checked: actions.paidToggle !== null && !actions.paidToggle.on
+              checkedFill: "transparent"
+              checkedForeground: root.ink(root.theme.accentText, line)
+
+              // On is a bar under the icon as well as its colour, so it
+              // never rests on colour alone (WCAG 1.4.1).
+              Rectangle {
+                objectName: "checkedMark"
+                visible: parent.checked
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Style.spacing.md
+                width: root.theme.fontIcon
+                height: root.theme.focusWidth
+                color: parent.checkedForeground
+              }
+              accessibleName: "Toggle paid (p)"
+              tooltipText: actions.paidToggle === null ? "Stop the timer before marking it paid." : "Toggle paid (p)"
+              activeFocusOnTab: false
+              onClicked: root.toggleBilling(actions.targets, "paid")
+            }
+
+            NotchButton {
+              visible: root.shell.features.editTask
+              theme: root.theme
+              variant: "plain"
+              iconText: "󰏫"
+              accessibleName: "Edit (e)"
+              tooltipText: "Edit (e)"
+              activeFocusOnTab: false
+              onClicked: line.isSession ? root.openEditEntry(line.entry) : root.editRow(line.row)
+            }
+
+            NotchButton {
+              visible: root.shell.features.delete
+              theme: root.theme
+              variant: "plain"
+              iconText: "󰆴"
+              foreground: root.theme.errorText
+              accessibleName: "Delete (Delete)"
+              tooltipText: "Delete (Delete)"
+              activeFocusOnTab: false
+              onClicked: line.isSession ? root.confirmDelete([line.entry], line.row) : root.confirmDelete(line.row.entries, line.row)
+            }
+          }
+
+          NotchButton {
+            id: chevron
+            visible: line.kind === "row"
+            theme: root.theme
+            variant: "plain"
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: line.expanded ? "󰅀" : "󰅂"
+            foreground: root.theme.dim
+            accessibleName: line.expanded ? "Hide sessions" : "Show sessions"
+            tooltipText: line.expanded ? "Hide sessions (←)" : "Show sessions (→)"
+            activeFocusOnTab: false
+            onClicked: root.toggleExpand(line.row)
           }
         }
+      }
+    }
+
+    // Under the matches: what Enter does with the text.
+    Text {
+      visible: root.searching && text !== ""
+      width: parent.width
+      leftPadding: Style.spacing.xxl
+      height: Math.max(root.theme.target, implicitHeight)
+      verticalAlignment: Text.AlignVCenter
+      textFormat: Text.PlainText
+      text: !root.cursorLine || root.cursorLine.kind !== "task" ? Model.quickAddHint(root.query, root.shell.features.placement)
+        : root.isTaskRunning(root.cursorLine.task) ? "“" + (root.cursorLine.task.task || root.cursorLine.task.projectName) + "” is running"
+        : "↵ start “" + (root.cursorLine.task.task || root.cursorLine.task.projectName) + "” again"
+      color: root.theme.dim
+      font.family: root.theme.fontFamily
+      font.pixelSize: root.theme.fontSmall
+      elide: Text.ElideRight
+    }
+  }
+
+  function pointerGate_moved(item, pos) {
+    return pointerGate.moved(item, { x: pos.x, y: pos.y })
+  }
+
+  // Status text colours, from the board: running and paid stand out,
+  // invoiced is plain text, unbilled dim. The glyph and word carry the
+  // meaning; these pass 4.5:1 on the panel (NotchTheme).
+  // A line's text colour on its fill: the hover fill under the cursor, the
+  // selected fill on a running line. Each colour is kept where it reaches
+  // 4.5:1 on that fill, else the full text colour takes its place (the
+  // aliasOS theme's green is 4.21:1 on the selected fill, Osaka Jade's
+  // dim 4.32:1 on the hover fill).
+  readonly property var _hoverFlat: Model.over(Style.hoverStateColor(theme.foreground, theme.accent, theme.urgent), Style.hoverFillAlpha, theme.background)
+  readonly property var _selectedFlat: Model.over(Style.selectedStateColor(theme.foreground, theme.accent, theme.urgent), Style.selectedFillAlpha, theme.background)
+  function ink(c, line) {
+    if (line.selected) return Model.readable([c, theme.text], _hoverFlat, 4.5)
+    if (line.running) return Model.readable([c, theme.text], _selectedFlat, 4.5)
+    return c
+  }
+
+  function statusColor(s) {
+    if (!s) return theme.dim
+    if (s.kind === "running") return theme.success
+    if (s.kind === "paid") return theme.accentText
+    if (s.kind === "invoiced") return theme.text
+    return theme.dim
+  }
+
+  // ---------- the editor (fills the panel) ----------
+
+  Column {
+    id: editor
+    width: parent.width
+    visible: root.editingTimer
+    spacing: Style.spacing.xxl
+
+    Keys.onPressed: function(event) {
+      if (event.key === Qt.Key_Escape) { root.cancelEditTimer(); event.accepted = true }
+      else if (event.key === Qt.Key_Tab) { root.editorTab(1); event.accepted = true }
+      else if (event.key === Qt.Key_Backtab) { root.editorTab(-1); event.accepted = true }
+    }
+
+    Item {
+      width: parent.width
+      height: root.theme.target
+
+      NotchButton {
+        id: editBack
+        theme: root.theme
+        variant: "plain"
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        iconText: "󰅁"
+        accessibleName: "Back to timers"
+        tooltipText: "Back to timers (esc)"
+        onClicked: root.cancelEditTimer()
+      }
+
+      Text {
+        anchors.left: editBack.right
+        anchors.leftMargin: Style.spacing.lg
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: "Edit entry"
+        color: root.theme.text
+        font.family: root.theme.fontFamily
+        font.pixelSize: root.theme.fontStat
+        font.bold: true
+        Accessible.role: Accessible.Heading
+        Accessible.name: text + ", " + root.editDateLabel
+      }
+
+      Text {
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: root.editDateLabel
+        color: root.theme.dim
+        font.family: root.theme.fontFamily
+        font.pixelSize: root.theme.fontCaption
+        Accessible.ignored: true
+      }
+    }
+
+    NotchField {
+      id: editTaskField
+      theme: root.theme
+      width: parent.width
+      label: "Task"
+      errorText: root.editTaskError
+      onAccepted: root.submitEdit()
+    }
+
+    Row {
+      width: parent.width
+      spacing: Style.spacing.xxl
+
+      Column {
+        width: (parent.width - parent.spacing) / 2
+        spacing: Style.spacing.sm
 
         Text {
-          visible: root.editTitle !== ""
-          width: parent.width
           textFormat: Text.PlainText
-          text: root.editTitle
-          color: root.theme.foreground
+          text: "CLIENT"
+          color: root.theme.dim
           font.family: root.theme.fontFamily
-          font.pixelSize: Style.font.body
+          font.pixelSize: root.theme.fontCaption
           font.bold: true
-          elide: Text.ElideRight
-        }
-
-        TextField {
-          height: Math.max(root.theme.target, implicitHeight)
-          id: editTaskField
-          // Focus selects the whole value, so typing replaces it.
-          onActiveFocusChanged: if (activeFocus) Qt.callLater(function() { editTaskField.selectAll() })
-          visible: root.editMode !== "session"
-          width: parent.width
-          placeholderText: "Task"
-          foreground: root.theme.foreground
-          font.family: root.theme.fontFamily
-          onTextChanged: root.editTaskText = text
-          onAccepted: editClientField.focusField()
+          font.letterSpacing: root.theme.capsSpacing
+          Accessible.ignored: true
         }
 
         NameField {
           id: editClientField
-          visible: root.editMode !== "session"
           width: parent.width
-          placeholderText: root.editingUncategorized ? "Client (now Uncategorized)" : "Client name (or leave blank)"
+          placeholderText: root.editingUncategorized ? "Client (now Uncategorized)" : "Client"
           options: root.shell.allClients
           foreground: root.theme.foreground
           fontFamily: root.theme.fontFamily
-          onTextEdited: function(t) {
-            root.editClientText = t
-            root.onEditClientChanged()
-          }
-          onOptionSelected: function(opt) {
-            root.editClientText = opt.name
-            root.onEditClientChanged()
-          }
+          onTextEdited: function(t) { root.editClientText = t; root.onEditClientChanged() }
+          onOptionSelected: function(opt) { root.editClientText = opt.name; root.onEditClientChanged() }
           onAdvanceRequested: editProjectField.focusField()
+        }
+      }
+
+      Column {
+        width: (parent.width - parent.spacing) / 2
+        spacing: Style.spacing.sm
+
+        Text {
+          textFormat: Text.PlainText
+          text: "PROJECT"
+          color: root.theme.dim
+          font.family: root.theme.fontFamily
+          font.pixelSize: root.theme.fontCaption
+          font.bold: true
+          font.letterSpacing: root.theme.capsSpacing
+          Accessible.ignored: true
         }
 
         NameField {
           id: editProjectField
-          visible: root.editMode !== "session"
           width: parent.width
-          placeholderText: root.editingUncategorized ? "Project (now General)" : "Project name (or leave blank)"
+          placeholderText: root.editingUncategorized ? "Project (now General)" : "Project"
           options: root.editProjectOptions
           foreground: root.theme.foreground
           fontFamily: root.theme.fontFamily
           onTextEdited: function(t) { root.editProjectText = t }
           onOptionSelected: function(opt) {
             root.editProjectText = opt.name
-            // Picking an existing project pins down its client too --
-            // pushed into the client field directly (not just
-            // root.editClientText) so what's on screen and what
-            // actually submits can't diverge -- see openEditTimer()'s
-            // comment for why a plain declarative binding on these
-            // fields can't be trusted to do that on its own.
-            if (opt.clientName) {
-              root.editClientText = opt.clientName
-              editClientField.text = opt.clientName
-            }
+            // Picking a project pins its client too.
+            if (opt.clientName) { root.editClientText = opt.clientName; editClientField.text = opt.clientName }
           }
-          // No notes field when editing a whole task -- save instead.
-          onAdvanceRequested: root.editMode === "task" ? root.submitEditTimer() : editNotesField.forceActiveFocus()
-        }
-
-        // Session mode: start/end on the session's own day. Hidden end
-        // for a running session -- stopping it is what ends it.
-        Row {
-          visible: root.editMode === "session"
-          width: parent.width
-          spacing: Style.space(8)
-
-          TextField {
-            height: Math.max(root.theme.target, implicitHeight)
-            id: editStartField
-            // Focus selects the whole value, so typing replaces it.
-            onActiveFocusChanged: if (activeFocus) Qt.callLater(function() { editStartField.selectAll() })
-            width: editEndField.visible ? (parent.width - parent.spacing) / 2 : parent.width
-            placeholderText: "Start (9:05 AM)"
-            Accessible.name: "Start"
-            // The error below is read with the field it's about.
-            Accessible.description: root.editErrorField === "start" ? root.editError : ""
-            foreground: root.theme.foreground
-            font.family: root.theme.fontFamily
-            onTextChanged: root.editStartText = text
-            onAccepted: editEndField.visible ? editEndField.forceActiveFocus() : editNotesField.forceActiveFocus()
-          }
-
-          TextField {
-            height: Math.max(root.theme.target, implicitHeight)
-            id: editEndField
-            // Focus selects the whole value, so typing replaces it.
-            onActiveFocusChanged: if (activeFocus) Qt.callLater(function() { editEndField.selectAll() })
-            visible: root.editMode === "session" && root.editTarget !== null && !!root.editTarget.entry.endTime
-            width: (parent.width - parent.spacing) / 2
-            placeholderText: "End (9:40 AM)"
-            Accessible.name: "End"
-            Accessible.description: root.editErrorField === "end" ? root.editError : ""
-            foreground: root.theme.foreground
-            font.family: root.theme.fontFamily
-            onTextChanged: root.editEndText = text
-            onAccepted: editNotesField.forceActiveFocus()
-          }
-        }
-
-        TextField {
-          height: Math.max(root.theme.target, implicitHeight)
-          id: editNotesField
-          // Focus selects the whole value, so typing replaces it.
-          onActiveFocusChanged: if (activeFocus) Qt.callLater(function() { editNotesField.selectAll() })
-          visible: root.editMode !== "task"
-          width: parent.width
-          placeholderText: "Notes (optional)"
-          foreground: root.theme.foreground
-          font.family: root.theme.fontFamily
-          onTextChanged: root.editNotesText = text
-          onAccepted: root.submitEditTimer()
-        }
-
-        // Task mode: how many sessions this touches, or that it merges.
-        // Otherwise: the session-time validation message, if any.
-        Text {
-          visible: text !== ""
-          width: parent.width
-          textFormat: Text.PlainText
-          text: root.editError !== "" ? root.editError
-            : [root.editProjectHint, root.editTaskHint].filter(function(h) { return h !== "" }).join("\n")
-          color: root.editError !== "" ? root.theme.errorText : root.theme.dim
-          font.family: root.theme.fontFamily
-          font.pixelSize: Style.font.bodySmall
-          wrapMode: Text.Wrap
-          // An error is announced when it appears; a hint is plain text.
-          Accessible.role: root.editError !== "" ? Accessible.AlertMessage : Accessible.StaticText
-          Accessible.name: text
-        }
-
-        NotchButton {
-          theme: root.theme
-          width: parent.width
-          leftAlign: true
-          text: "Save"
-          hint: "enter"
-          onClicked: root.submitEditTimer()
+          onAdvanceRequested: editStartField.focusField()
         }
       }
     }
 
-    // ---------- Recent timers: header (+ quick-add trigger), the
-    // inline quick-add row, then the list ----------
-    // No `visible: displayedTasks.length > 0` gate on this whole
-    // section any more -- the header (and the "+" it now carries) has
-    // to stay reachable even with zero recent timers, e.g. right after
-    // a fresh install, or there'd be no way to add the very first one.
-    // The Repeater below still naturally collapses to nothing on an
-    // empty model without an explicit visible binding.
-    Column {
-      id: taskList
+    Row {
       width: parent.width
-      spacing: Style.space(8)
+      spacing: Style.spacing.xxl
+      visible: root.shell.features.editTask
 
-      // Rows are recreated on every refresh (visibleItems is a plain
-      // array), and a delegate created under a resting pointer gets a
-      // hover of its own. Only real pointer movement may move the
-      // cursor, or a poll would steal the keyboard selection. Measured
-      // against the popout's full-screen window, which never moves:
-      // this list and the card around it shift when the edit form,
-      // totals or an error line show or hide (the card's top moves
-      // too with a bottom or side bar).
-      PointerMoveGate {
-        id: pointerGate
-        referenceItem: taskList.Window.contentItem
+      NotchField {
+        id: editStartField
+        theme: root.theme
+        width: editEndField.visible ? (parent.width - parent.spacing) / 2 : parent.width
+        label: "Start"
+        errorText: root.editStartError
+        onAccepted: root.submitEdit()
       }
 
-      Item {
-        width: parent.width
-        height: Math.max(sectionHeader.implicitHeight, quickAddToggle.height)
-
-        PanelSectionHeader {
-          id: sectionHeader
-          anchors.left: parent.left
-          anchors.verticalCenter: parent.verticalCenter
-          text: "RECENT TIMERS"
-          foreground: root.theme.foreground
-          fontFamily: root.theme.fontFamily
-        }
-
-        // Klokki-style quick add: one editable row, not a form --
-        // see quickAdding's own comment. Assigning a real
-        // client/project happens after the fact via the edit form
-        // near the hero, not up front here.
-        // A NotchButton, so Tab reaches it with the panel's 0.55 ring.
-        NotchButton {
-          id: quickAddToggle
-          theme: root.theme
-          anchors.right: parent.right
-          anchors.verticalCenter: parent.verticalCenter
-          iconText: root.quickAdding ? "󰅖" : "󰐕"
-          iconSize: root.theme.fontTitle
-          accessibleName: root.quickAdding ? "Cancel quick add" : "Add timer"
-          tooltipText: root.quickAdding ? "Cancel" : "Add timer (n)"
-          onClicked: root.quickAdding ? root.cancelQuickAdd() : root.openQuickAdd()
-        }
+      // A running entry has no end: stopping it is what ends it.
+      NotchField {
+        id: editEndField
+        visible: !root.editRunning
+        theme: root.theme
+        width: (parent.width - parent.spacing) / 2
+        label: "End"
+        errorText: root.editEndError
+        onAccepted: root.submitEdit()
       }
+    }
 
-      // Styled like a real timer row below (icon + label slot at the
-      // same positions rowIcon/labels use) so it reads as "a new row
-      // that already exists, waiting for a name" rather than a
-      // separate form bolted on -- the whole point of quick add.
-      Item {
-        width: parent.width
-        visible: root.quickAdding
-        height: quickAddField.implicitHeight + Style.space(16)
+    NotchField {
+      id: editNotesField
+      theme: root.theme
+      width: parent.width
+      label: "Notes"
+      onAccepted: root.submitEdit()
+    }
 
-        Rectangle {
-          anchors.fill: parent
-          radius: Style.cornerRadius
-          color: Qt.rgba(root.theme.foreground.r, root.theme.foreground.g, root.theme.foreground.b, 0.06)
-        }
+    Row {
+      width: parent.width
+      spacing: Style.spacing.xxl
+      visible: root.shell.features.billing
 
-        Item {
-          width: Style.bar.iconCanvas
-          height: Style.bar.iconCanvas
-          anchors.left: parent.left
-          anchors.leftMargin: Style.space(10)
-          anchors.verticalCenter: parent.verticalCenter
-
-          OpticalGlyph {
-            anchors.fill: parent
-            text: "󰐊"
-            fontFamily: root.theme.fontFamily
-            fontSize: Style.bar.iconFont
-            color: root.theme.foreground
-          }
-        }
-
-        TextField {
-          height: Math.max(root.theme.target, implicitHeight)
-          id: quickAddField
-          anchors.left: parent.left
-          anchors.leftMargin: Style.space(10) + Style.bar.iconCanvas + Style.space(10)
-          anchors.right: parent.right
-          anchors.rightMargin: Style.space(10)
-          anchors.verticalCenter: parent.verticalCenter
-          placeholderText: "New task, or type to find a recent one…"
-          foreground: root.theme.foreground
-          font.family: root.theme.fontFamily
-          // Typing narrows the list below (visibleTasks); a changed
-          // query drops any arrow-picked row so Enter can't restart
-          // something that's no longer what the text describes.
-          onTextChanged: {
-            root.quickAddQuery = text
-            root.cursorActive = false
-            root.selectedIndex = 0
-            root.selectedItemKey = ""
-          }
-          onAccepted: root.submitQuickAdd()
-          Keys.onPressed: function(event) {
-            if (event.key === Qt.Key_Down) {
-              root.moveCursor(1)
-              event.accepted = true
-            } else if (event.key === Qt.Key_Up) {
-              if (root.cursorActive && root.selectedIndex === 0) root.cursorActive = false
-              else root.moveCursor(-1)
-              event.accepted = true
-            } else if (event.key === Qt.Key_Escape) {
-              if (root.cursorActive) root.cursorActive = false
-              else root.cancelQuickAdd()
-              event.accepted = true
-            }
-          }
+      NotchSwitch {
+        id: invoicedSwitch
+        theme: root.theme
+        width: (parent.width - parent.spacing) / 2
+        text: "Invoiced"
+        enabled: !root.editRunning
+        checked: root.editInvoiced
+        onClicked: {
+          root.editInvoiced = !root.editInvoiced
+          // Not invoiced isn't paid either.
+          if (!root.editInvoiced) root.editPaid = false
         }
       }
 
-      // Not Button here: Button is single-line, and a combined label
-      // at body size ran under the trailing time instead of eliding.
-      // This anchors the label block between the icon and the time
-      // (same technique as the hero row above: heroLabels anchored
-      // icon.right..heroTime.left) so both label lines are actually
-      // bounded and elide instead of overflowing -- task (the specific
-      // thing being timed) bold and larger on top, project › client
-      // dim and smaller below (client drops off first via elide if it
-      // doesn't fit), time always visible on the right. Hover/active
-      // fills reuse Style's own token functions (the same ones
-      // Button.qml uses internally) so the look still matches the rest
-      // of the kit without Button's single-line layout.
-      //
-      // One delegate for both item kinds (see visibleItems): a task row,
-      // or -- under the expanded task -- one of its sessions, indented
-      // to the label column. Not a Loader over two components: Loader
-      // can't pass required properties through to what it loads.
-      Repeater {
-        model: root.visibleItems
-        Item {
-          id: row
-          required property var modelData
-          required property int index
-          readonly property bool isSession: modelData.kind === "session"
-          readonly property var task: modelData.task
-          readonly property var entry: isSession ? modelData.entry : null
-          readonly property bool isActive: !isSession && root.isTaskActive(task)
-          readonly property bool isExpanded: !isSession && root.expandedKey === Model.taskKey(task)
-          readonly property bool rowSelected: root.cursorActive && root.selectedIndex === index
-          readonly property int displaySeconds: (task.totalSeconds || 0) + (isActive ? root.shell.elapsedSeconds : 0)
-          readonly property string primaryLabel: task.task !== "" ? task.task : task.projectName
-          // Client › Project, matching notch's own tooltip breadcrumb
-          // convention (internal/status.FormatJSON: "%s › %s\n%s" =
-          // client, project, task) -- same order the hero above uses,
-          // rather than a third, invented order for this row.
-          readonly property string secondaryLabel: task.task !== ""
-            ? ((task.clientName ? task.clientName + " › " : "") + task.projectName)
-            : task.clientName
-          readonly property string billing: isSession ? "" : Model.billingLabel(task)
-
-          readonly property bool sessionRunning: isSession && !entry.endTime
-          readonly property int sessionSeconds: !isSession ? 0
-            : (sessionRunning ? root.shell.elapsedSeconds : (entry.durationSeconds || 0))
-
-          width: parent.width
-          height: isSession
-            ? sessionLabel.implicitHeight + Style.space(10)
-            : Math.max(root.theme.target, labels.implicitHeight + Style.space(16))
-
-          // Read as one button: what clicking it does, then what it shows.
-          Accessible.role: isSession ? Accessible.ListItem : Accessible.Button
-          Accessible.name: isSession
-            ? Model.formatSessionLabel(entry.startTime, entry.endTime, root.shell.nowMs) + ", " + Model.formatSeconds(sessionSeconds)
-              + (entry.paid ? ", paid" : entry.invoiced ? ", invoiced" : "")
-            : (isActive ? "Stop " : "Start ") + primaryLabel
-          Accessible.description: isSession ? "" : [secondaryLabel, Model.formatSeconds(displaySeconds), isActive ? "running" : "", billing]
-            .filter(function(s) { return s !== "" }).join(", ")
-          Accessible.onPressAction: root.activateItem(modelData)
-
-          // Keep the keyboard cursor in view when the panel scrolls.
-          onRowSelectedChanged: if (rowSelected) root.shell.ensureVisible(row)
-
-          MouseArea {
-            id: rowMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: row.isSession ? Qt.ArrowCursor : Qt.PointingHandCursor
-            onClicked: root.activateItem(row.modelData)
-            // Hover moves the one shared cursor (CursorSurface's
-            // contract: a single highlight across mouse and keyboard).
-            // Not while quick-adding, though -- there the cursor is
-            // what Enter restarts, and a mouse that happens to rest
-            // over the list mustn't quietly change that.
-            onPositionChanged: function(mouse) {
-              if (root.quickAdding || !pointerGate.moved(row, mouse)) return
-              root.cursorActive = true
-              root.setCursor(row.index)
-            }
-            onExited: if (!root.quickAdding && root.selectedIndex === row.index) root.cursorActive = false
-          }
-
-          CursorSurface {
-            anchors.fill: parent
-            anchors.leftMargin: row.isSession ? Style.space(10) + Style.bar.iconCanvas : 0
-            hasCursor: row.rowSelected
-            current: row.isActive || row.sessionRunning
-            foreground: root.theme.foreground
-          }
-
-          // The keyboard cursor's ring, the panel's focus ring (3:1 on the
-          // row's fills and the background): CursorSurface draws the
-          // shell's hover border, 0.25 by default (1.92:1), under the 3:1 a
-          // focus indicator needs.
-          FocusRing {
-            theme: root.theme
-            anchors.fill: parent
-            anchors.leftMargin: row.isSession ? Style.space(10) + Style.bar.iconCanvas : 0
-            visible: row.rowSelected
-          }
-
-          // ----- task row -----
-
-          // Fixed-size box, not a plain Text sized to its own glyph:
-          // "▶"/"⚡" (still-different-width, same issue the bar icon
-          // already hit) shifted `labels` sideways every time a row's
-          // active state flipped, since labels anchors to rowIcon.right.
-          // Nerd Font md-play/md-stop (matching the bar icon's own
-          // md-timer/md-stop) rendered via OpticalGlyph inside a fixed
-          // canvas, same as the bar icon, so this can't recur regardless
-          // of which two glyphs are swapped in.
-          Item {
-            id: rowIcon
-            visible: !row.isSession
-            width: Style.bar.iconCanvas
-            height: Style.bar.iconCanvas
-            anchors.left: parent.left
-            anchors.leftMargin: Style.space(10)
-            anchors.verticalCenter: parent.verticalCenter
-
-            OpticalGlyph {
-              anchors.fill: parent
-              text: row.isActive ? "󰓛" : "󰐊"
-              fontFamily: root.theme.fontFamily
-              fontSize: Style.bar.iconFont
-              color: root.theme.foreground
-            }
-          }
-
-          // Expand/collapse the row's sessions -- its own click target,
-          // so clicking the rest of the row still starts/stops.
-          Item {
-            id: chevron
-            // Sessions need notch v0.10.0 (entries --project --task).
-            visible: !row.isSession && root.shell.features.sessions
-            width: Style.bar.iconCanvas
-            height: Style.bar.iconCanvas
-            anchors.right: parent.right
-            anchors.rightMargin: Style.space(6)
-            anchors.verticalCenter: parent.verticalCenter
-
-            OpticalGlyph {
-              anchors.fill: parent
-              text: row.isExpanded ? "󰅀" : "󰅂"
-              fontFamily: root.theme.fontFamily
-              fontSize: Style.bar.iconFont
-              color: chevronMouse.containsMouse || row.isExpanded
-                ? root.theme.foreground : root.theme.dim
-            }
-
-            // A 44 px target centred on the 16 px glyph, over the row's
-            // own MouseArea.
-            MouseArea {
-              id: chevronMouse
-              anchors.centerIn: parent
-              width: root.theme.target
-              height: root.theme.target
-              enabled: !row.isSession && !root.quickAdding
-              Accessible.role: Accessible.Button
-              Accessible.name: (row.isExpanded ? "Hide sessions of " : "Show sessions of ") + row.primaryLabel
-              Accessible.onPressAction: root.toggleExpand(row.task)
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.toggleExpand(row.task)
-
-              PanelToolTip {
-                visible: chevronMouse.containsMouse
-                text: row.isExpanded ? "Hide sessions (←)" : "Show sessions (→) · e edits · Delete removes"
-                fontFamily: root.theme.fontFamily
-              }
-            }
-          }
-
-          Text {
-            id: rowTime
-            visible: !row.isSession
-            textFormat: Text.PlainText
-            text: Model.formatSeconds(row.displaySeconds)
-            color: row.isActive ? root.theme.foreground : root.theme.dim
-            font.family: root.theme.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            anchors.right: chevron.left
-            anchors.rightMargin: Style.space(4)
-            anchors.verticalCenter: parent.verticalCenter
-          }
-
-          Column {
-            id: labels
-            visible: !row.isSession
-            anchors.left: rowIcon.right
-            anchors.leftMargin: Style.space(10)
-            anchors.right: rowTime.left
-            anchors.rightMargin: Style.space(10)
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(1)
-
-            Text {
-              textFormat: Text.PlainText
-              text: row.primaryLabel
-              color: root.theme.foreground
-              font.family: root.theme.fontFamily
-              font.pixelSize: Style.font.body
-              font.bold: true
-              elide: Text.ElideRight
-              width: parent.width
-            }
-
-            // Client › project elides first; the billing status after
-            // it always stays readable.
-            Item {
-              visible: row.secondaryLabel !== "" || row.billing !== ""
-              width: parent.width
-              height: Math.max(secondaryText.implicitHeight, billingText.implicitHeight)
-
-              Text {
-                id: secondaryText
-                textFormat: Text.PlainText
-                text: row.secondaryLabel
-                // On the running row's selected fill, dim only where it
-                // still passes 4.5:1 (theme.dimOnSelected).
-                color: row.isActive ? root.theme.dimOnSelected : root.theme.dim
-                font.family: root.theme.fontFamily
-                font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
-                anchors.left: parent.left
-                width: Math.min(implicitWidth, parent.width - (billingText.visible ? billingText.implicitWidth : 0))
-              }
-
-              Text {
-                id: billingText
-                visible: row.billing !== ""
-                textFormat: Text.PlainText
-                text: (row.secondaryLabel !== "" ? " · " : "") + row.billing
-                // Paid in the accent, invoiced dim -- the TUI's own
-                // badge weighting.
-                color: row.billing === "paid" ? root.theme.accentText
-                  : row.isActive ? root.theme.dimOnSelected : root.theme.dim
-                font.family: root.theme.fontFamily
-                font.pixelSize: Style.font.caption
-                anchors.left: secondaryText.right
-              }
-            }
-          }
-
-          // ----- session row -----
-
-          Text {
-            id: sessionTime
-            visible: row.isSession
-            textFormat: Text.PlainText
-            text: Model.formatSeconds(row.sessionSeconds)
-            color: row.sessionRunning ? root.theme.foreground : root.theme.dim
-            font.family: root.theme.fontFamily
-            font.pixelSize: Style.font.caption
-            anchors.right: parent.right
-            anchors.rightMargin: Style.space(6) + Style.bar.iconCanvas + Style.space(4)
-            anchors.verticalCenter: parent.verticalCenter
-          }
-
-          // PAID wins over INVOICED: notch only allows paid on an
-          // invoiced entry, so both flags set just means paid.
-          Text {
-            id: sessionBadge
-            visible: row.isSession && (row.entry.paid || row.entry.invoiced)
-            textFormat: Text.PlainText
-            text: row.isSession && row.entry.paid ? "PAID" : "INVOICED"
-            color: row.isSession && row.entry.paid ? root.theme.accentText : root.theme.dim
-            font.family: root.theme.fontFamily
-            font.pixelSize: Style.font.caption
-            font.bold: true
-            font.letterSpacing: 1.2
-            anchors.right: sessionTime.left
-            anchors.rightMargin: Style.space(10)
-            anchors.verticalCenter: parent.verticalCenter
-          }
-
-          Text {
-            id: sessionLabel
-            visible: row.isSession
-            textFormat: Text.PlainText
-            text: row.isSession ? Model.formatSessionLabel(row.entry.startTime, row.entry.endTime, root.shell.nowMs) : ""
-            color: root.theme.foreground
-            font.family: root.theme.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            elide: Text.ElideRight
-            anchors.left: parent.left
-            anchors.leftMargin: Style.space(10) + Style.bar.iconCanvas + Style.space(10)
-            anchors.right: sessionBadge.visible ? sessionBadge.left : sessionTime.left
-            anchors.rightMargin: Style.space(10)
-            anchors.verticalCenter: parent.verticalCenter
-          }
+      NotchSwitch {
+        id: paidSwitch
+        theme: root.theme
+        width: (parent.width - parent.spacing) / 2
+        text: "Paid"
+        enabled: !root.editRunning
+        checked: root.editPaid
+        onClicked: {
+          root.editPaid = !root.editPaid
+          // notch pays only an invoiced entry.
+          if (root.editPaid) root.editInvoiced = true
         }
+      }
+    }
+
+    // Why billing is off, what a half-blank placement does, or a form error.
+    Text {
+      visible: text !== ""
+      width: parent.width
+      textFormat: Text.PlainText
+      text: root.editFormError !== "" ? root.editFormError
+        : [root.editRunning && root.shell.features.billing ? "Stop the timer before invoicing it." : "", root.editPlacementHint]
+            .filter(function(h) { return h !== "" }).join("\n")
+      color: root.editFormError !== "" ? root.theme.errorText : root.theme.dim
+      font.family: root.theme.fontFamily
+      font.pixelSize: root.theme.fontSmall
+      wrapMode: Text.Wrap
+      Accessible.role: root.editFormError !== "" ? Accessible.AlertMessage : Accessible.StaticText
+      Accessible.name: text
+    }
+
+    Row {
+      width: parent.width
+      spacing: Style.spacing.lg
+
+      NotchButton {
+        id: editSave
+        theme: root.theme
+        width: parent.width - editCancel.width - (editDelete.visible ? editDelete.width + parent.spacing : 0) - parent.spacing
+        variant: "primary"
+        bold: true
+        text: "Save"
+        busy: root.editSaving
+        onClicked: root.submitEdit()
+      }
+
+      // Whole pixels: a fractional width lost the right edge's border to
+      // the body's clip.
+      NotchButton {
+        id: editCancel
+        theme: root.theme
+        width: Math.ceil(implicitWidth)
+        text: "Cancel"
+        onClicked: root.cancelEditTimer()
+      }
+
+      NotchButton {
+        id: editDelete
+        theme: root.theme
+        width: Math.ceil(implicitWidth)
+        visible: root.shell.features.delete
+        variant: "danger"
+        text: "Delete"
+        onClicked: root.deleteFromEditor()
       }
     }
   }
