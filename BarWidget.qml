@@ -673,14 +673,23 @@ Panel {
       anchors.verticalCenter: parent.verticalCenter
 
       OpticalGlyph {
+        id: idleGlyph
         anchors.fill: parent
         visible: !root.running
         text: "󱎫"
         fontFamily: button.fontFamily
         fontSize: Style.bar.iconFont
-        // Fitted and centred on its ink like the bar's own icons.
-        paintedSize: Style.bar.iconSize
         color: Qt.darker(button.foreground, 1.4)
+        // Fitted and centred on its ink like the bar's own icons, on a
+        // shell that fits them (aliasOS 1.11.0+, Omarchy with #15065:
+        // OpticalGlyph.paintedSize and Style.bar.iconSize). Assigned only
+        // when both exist: a plain `paintedSize:` binding is a load error
+        // on an older shell and takes the whole widget down, where this
+        // keeps the glyph at its font size as before.
+        Component.onCompleted: {
+          if ("paintedSize" in idleGlyph && "iconSize" in Style.bar)
+            idleGlyph.paintedSize = Qt.binding(function() { return Style.bar.iconSize })
+        }
       }
 
       Rectangle {
