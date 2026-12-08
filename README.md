@@ -28,7 +28,7 @@ The widget has no daemon of its own. Every action is a one-shot `notch` CLI call
   - **v0.11.0:** unbilled, the running timer's cost, and the Clients and Reports tabs once they land.
   - Run `notch upgrade` to get them.
 - **aliasOS:** the shell's `Color` palette is reached as `Commons.Color`, which Qt 6.12 requires (see aliasOS's `docs/plugins.md`).
-- **Bar icon size:** on aliasOS 1.11.0 or later, or Omarchy with its bar icon fitting (#15065), the idle icon is fitted to the bar's icon size and centred like the bar's own icons (`OpticalGlyph.paintedSize`). On an older shell it keeps its font size, as before, instead of failing to load.
+- **Bar icon size:** on aliasOS 1.11.0 or later, or Omarchy with its bar icon fitting ([omarchy#15065](https://github.com/omacom/omarchy/pull/15065)), the idle icon is fitted to the bar's icon size and centred like the bar's own icons (`OpticalGlyph.paintedSize`). On an older shell it keeps its font size, as before, instead of failing to load.
 
 ## Install
 
