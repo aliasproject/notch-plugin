@@ -852,6 +852,314 @@ function tabIndexForKey(text) {
   return -1
 }
 
+// ---------- Reports tab ----------
+
+// The Reports tab's range chips: notch report's --range presets, which
+// notch works out from its clock on each run, then a custom range. The
+// RdBarReports board has these five; "all" stays a CLI and TUI preset.
+var reportPresets = [
+  { id: "today", label: "Today", key: "t" },
+  { id: "week", label: "Week", key: "w" },
+  { id: "month", label: "Month", key: "m" },
+  { id: "year", label: "Year", key: "y" },
+  { id: "custom", label: "Custom", key: "f" }
+]
+
+// "notch report -json", or null when it isn't JSON (an older notch, or
+// an error). Every number defaults to 0 and every list to [], so the tab
+// never draws "undefined".
+function parseReport(raw) {
+  var o
+  try { o = JSON.parse(String(raw || "")) } catch (e) { return null }
+  if (!o || typeof o !== "object" || Array.isArray(o)) return null
+  var num = function(v) { var n = Number(v); return isFinite(n) ? n : 0 }
+  var counts = function(c) {
+    return {
+      seconds: num(c.seconds), entries: num(c.entries), invoiced: num(c.invoiced),
+      paid: num(c.paid), earned: num(c.earned)
+    }
+  }
+  var out = counts(o)
+  out.from = typeof o.from === "string" ? o.from : ""
+  out.to = typeof o.to === "string" ? o.to : ""
+  out.averageRate = num(o.averageRate)
+  out.outstanding = num(o.outstanding)
+  out.unbilled = num(o.unbilled)
+  out.unbilledEntries = num(o.unbilledEntries)
+  out.days = (Array.isArray(o.days) ? o.days : []).filter(function(d) {
+    return d && typeof d.date === "string"
+  }).map(function(d) { return { date: d.date, seconds: num(d.seconds) } })
+  out.clients = (Array.isArray(o.clients) ? o.clients : []).filter(function(c) { return c && typeof c === "object" })
+    .map(function(c) {
+      var r = counts(c)
+      r.id = num(c.id)
+      r.name = typeof c.name === "string" ? c.name : ""
+      r.hourlyRate = num(c.hourlyRate)
+      return r
+    })
+  return out
+}
+
+function _parseDate(s) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ""))
+  if (!m) return null
+  var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  // 2026-02-30 rolls over to March: not a real date.
+  if (d.getFullYear() !== Number(m[1]) || d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return null
+  return d
+}
+
+function _monthDay(d) { return _months[d.getMonth()] + " " + d.getDate() }
+function _monthDayYear(d) { return _monthDay(d) + ", " + d.getFullYear() }
+
+// A range's dates, as the TUI names them (rangeLabel): "Nov 30 – Dec 3,
+// 2026", "Dec 3, 2026" for one day, "From …" or "Up to …" for an open
+// side, or "All time".
+function reportRangeLabel(from, to) {
+  var f = _parseDate(from), t = _parseDate(to)
+  if (!f && !t) return "All time"
+  if (!f) return "Up to " + _monthDayYear(t)
+  if (!t) return "From " + _monthDayYear(f)
+  if (from === to) return _monthDayYear(t)
+  if (f.getFullYear() === t.getFullYear()) return _monthDay(f) + " – " + _monthDayYear(t)
+  return _monthDayYear(f) + " – " + _monthDayYear(t)
+}
+
+// Checks a custom range's two dates, with the TUI's messages. Either side
+// can be blank, which leaves it open. {ok, from, to, fromError, toError}.
+var reportDateError = "Use a date like 2026-12-03, or leave it blank"
+var reportOrderError = "The last day can’t be before the first"
+function checkReportRange(from, to) {
+  var f = String(from || "").trim(), t = String(to || "").trim()
+  var out = { ok: false, from: f, to: t, fromError: "", toError: "" }
+  if (f !== "" && !_parseDate(f)) out.fromError = reportDateError
+  if (t !== "" && !_parseDate(t)) out.toError = reportDateError
+  if (out.fromError === "" && out.toError === "" && f !== "" && t !== "" && f > t) out.toError = reportOrderError
+  out.ok = out.fromError === "" && out.toError === ""
+  return out
+}
+
+// The notch report arguments for a preset or a custom range.
+function reportRangeArgs(preset, from, to) {
+  if (preset !== "custom") return ["--range", preset]
+  return reportExportArgs(from, to)
+}
+
+// The dates given as --from/--to. Both blank is all time, as in the TUI:
+// it's asked for by name, since `notch report` with no range reads this
+// month.
+function reportExportArgs(from, to) {
+  if (!from && !to) return ["--range", "all"]
+  var args = []
+  if (from) args.push("--from", from)
+  if (to) args.push("--to", to)
+  return args
+}
+
+// "7 entries", "1 entry".
+function countText(n) {
+  n = Number(n) || 0
+  return n + (n === 1 ? " entry" : " entries")
+}
+
+// A client row's hours, "6:50": whole minutes, as on the board.
+function formatHoursMinutes(seconds) {
+  var m = Math.floor(Math.max(0, Number(seconds) || 0) / 60)
+  var mm = m % 60
+  return Math.floor(m / 60) + ":" + (mm < 10 ? "0" : "") + mm
+}
+
+// A bar's value, as the TUI writes it under each bar: "—" for none,
+// "2.5h" under ten hours, then whole hours.
+function hoursLabel(seconds) {
+  var s = Number(seconds) || 0
+  var h = s / 3600
+  if (s <= 0) return "—"
+  if (h < 9.95) return h.toFixed(1) + "h"
+  return h.toFixed(0) + "h"
+}
+
+// A bar's value for a screen reader: "2 hours 30 minutes", "no time".
+function spokenDuration(seconds) {
+  var m = Math.round(Math.max(0, Number(seconds) || 0) / 60)
+  if (m === 0) return "no time"
+  var h = Math.floor(m / 60), mm = m % 60
+  var parts = []
+  if (h > 0) parts.push(h + (h === 1 ? " hour" : " hours"))
+  if (mm > 0) parts.push(mm + (mm === 1 ? " minute" : " minutes"))
+  return parts.join(" ")
+}
+
+// "◐ 2/3 invoiced · ● 0/3 paid": the glyphs are the Timers tab's billing
+// marks, and the words say it, so the glyph is never the only sign.
+function billingCounts(c) {
+  var n = Number(c && c.entries) || 0
+  return "◐ " + (Number(c && c.invoiced) || 0) + "/" + n + " invoiced · ● "
+    + (Number(c && c.paid) || 0) + "/" + n + " paid"
+}
+
+// A Date's local "2026-12-03", as notch's report dates are.
+function _isoDate(d) {
+  return localDate(d.getTime())
+}
+
+// The report's days for the bars. This week runs to today, as in notch
+// report; its bars run on to Sunday, empty, so the week always reads Mon
+// to Sun (the TUI's chartDays).
+function reportChartDays(days, preset) {
+  days = days || []
+  if (preset !== "week" || days.length === 0) return days
+  var last = _parseDate(days[days.length - 1].date)
+  if (!last) return days
+  var out = days.slice()
+  for (var d = new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1);
+       d.getDay() !== 1; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1))
+    out.push({ date: _isoDate(d), seconds: 0 })
+  return out
+}
+
+var _dayLetters = ["S", "M", "T", "W", "T", "F", "S"]
+
+// The TUI's chartBars for the panel: one bar a day when they fit, else
+// one a week, a month or a year, keeping the latest bars when even years
+// don't fit. Fit is counted in characters: a slot holds the wider of its
+// label and its hours label; maxChars is the chart's width and gapChars
+// the space between bars (Style.spacing.md), both in characters and either
+// fractional (default gap: one character). A week or less is labelled with the day's letter ("M"), as
+// on the board. Each bar: {label, name (spoken), seconds, today}.
+function reportChartBars(days, maxChars, today, gapChars) {
+  days = days || []
+  var gap = gapChars === undefined || gapChars === null ? 1 : Math.max(0, Number(gapChars) || 0)
+  if (days.length === 0) return []
+  var dates = days.map(function(d) { return _parseDate(d.date) })
+  if (dates.some(function(d) { return !d })) return []
+  var oneYear = dates[0].getFullYear() === dates[dates.length - 1].getFullYear()
+  var short = days.length <= 7
+  var weekStart = function(d) {
+    var back = (d.getDay() + 6) % 7
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back)
+  }
+  var levels = [
+    { key: function(d) { return _isoDate(d) },
+      label: function(d) { return short ? _dayLetters[d.getDay()] : _monthDay(d) },
+      name: function(d) { return _weekdays[d.getDay()] + " " + _monthDay(d) } },
+    { key: function(d) { return _isoDate(weekStart(d)) },
+      label: function(d) { return _monthDay(d) },
+      name: function(d) { return "Week of " + _monthDay(d) } },
+    { key: function(d) { return d.getFullYear() + "-" + d.getMonth() },
+      label: function(d) { return _months[d.getMonth()] + (oneYear ? "" : " '" + String(d.getFullYear()).slice(2)) },
+      name: function(d) { return _months[d.getMonth()] + " " + d.getFullYear() } },
+    { key: function(d) { return String(d.getFullYear()) },
+      label: function(d) { return String(d.getFullYear()) },
+      name: function(d) { return String(d.getFullYear()) } }
+  ]
+  var bars = [], slot = 1
+  for (var l = 0; l < levels.length; l++) {
+    var lv = levels[l]
+    bars = []
+    var last = ""
+    for (var i = 0; i < days.length; i++) {
+      var k = lv.key(dates[i])
+      if (k !== last || bars.length === 0) {
+        bars.push({ label: lv.label(dates[i]), name: lv.name(dates[i]), seconds: 0, today: false })
+        last = k
+      }
+      var b = bars[bars.length - 1]
+      b.seconds += days[i].seconds
+      b.today = b.today || days[i].date === today
+    }
+    slot = 1
+    for (var j = 0; j < bars.length; j++)
+      slot = Math.max(slot, bars[j].label.length, hoursLabel(bars[j].seconds).length)
+    if (bars.length * slot + (bars.length - 1) * gap <= maxChars) break
+  }
+  var n = Math.max(1, Math.floor((maxChars + gap) / (slot + gap)))
+  if (bars.length > n) bars = bars.slice(bars.length - n)
+  return bars
+}
+
+// ---------- CSV export ----------
+
+// The file name for a range, without ".csv", as the TUI names it:
+// notch-2026-11-30-to-2026-12-03, notch-2026-12-03 for one day,
+// notch-from-… or notch-to-… for an open side, and notch-all-time.
+function exportName(from, to) {
+  if (!from && !to) return "notch-all-time"
+  if (!from) return "notch-to-" + to
+  if (!to) return "notch-from-" + from
+  if (from === to) return "notch-" + from
+  return "notch-" + from + "-to-" + to
+}
+
+// A leading $HOME, ${HOME} or ~ replaced with home.
+function expandHome(p, home) {
+  p = String(p || "")
+  if (!home) return p
+  var prefixes = ["$HOME", "${HOME}", "~"]
+  for (var i = 0; i < prefixes.length; i++) {
+    var pre = prefixes[i]
+    if (p === pre || p.indexOf(pre + "/") === 0) return home + p.slice(pre.length)
+  }
+  return p
+}
+
+// The first word of a shell value: inside its quotes when quoted, else up
+// to a space or #.
+function _shellWord(v) {
+  if (v !== "" && (v[0] === '"' || v[0] === "'")) {
+    var end = v.indexOf(v[0], 1)
+    return end >= 0 ? v.slice(1, end) : v.slice(1)
+  }
+  var m = /[ \t#]/.exec(v)
+  return m ? v.slice(0, m.index) : v
+}
+
+// XDG_DOWNLOAD_DIR from user-dirs.dirs' text, or "". The last one wins,
+// as in a shell. The file is never run, only read.
+function userDirsDownload(text, home) {
+  var found = ""
+  var lines = String(text || "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim()
+    if (line === "" || line[0] === "#") continue
+    if (line.indexOf("export ") === 0) line = line.slice(7).trim()
+    var eq = line.indexOf("=")
+    if (eq < 0 || line.slice(0, eq).trim() !== "XDG_DOWNLOAD_DIR") continue
+    found = expandHome(_shellWord(line.slice(eq + 1).trim()), home)
+  }
+  return found
+}
+
+// Where an export can go, in order, as in the TUI: $XDG_DOWNLOAD_DIR,
+// then XDG_DOWNLOAD_DIR in user-dirs.dirs, then ~/Downloads, then home.
+// Absolute paths only, without repeats; the save skips any that isn't a
+// folder.
+function exportDirs(envDir, userDirsText, home) {
+  var candidates = []
+  if (envDir) candidates.push(expandHome(envDir, home))
+  var fromFile = userDirsDownload(userDirsText, home)
+  if (fromFile) candidates.push(fromFile)
+  if (home) candidates.push(home.replace(/\/+$/, "") + "/Downloads", home)
+  var out = []
+  for (var i = 0; i < candidates.length; i++) {
+    var d = candidates[i]
+    if (d.length > 1) d = d.replace(/\/+$/, "")
+    if (d[0] !== "/" || out.indexOf(d) >= 0) continue
+    out.push(d)
+  }
+  return out
+}
+
+// A path under home as ~/…
+function tildePath(p, home) {
+  p = String(p || "")
+  if (!home) return p
+  home = home.replace(/\/+$/, "")
+  if (p === home) return "~"
+  if (p.indexOf(home + "/") === 0) return "~" + p.slice(home.length)
+  return p
+}
+
 // ---------- Clients tab ----------
 
 // The Clients tab's messages: the TUI's (notch internal/ui/views/clients.go

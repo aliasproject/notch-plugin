@@ -13,11 +13,12 @@ A bar widget for aliasOS and Omarchy that shows your running [notch](https://git
 - **In the panel** (440 px wide):
   - **Hero:** a stop or resume button, TRACKING or NOT TRACKING, the task, client › project, the elapsed time and, with a client rate, what it has earned so far. Click the task to edit the running timer.
   - **Stats:** today, this week and unbilled (unbilled needs notch v0.11.0). Today and this week tick with the running timer. Unbilled counts finished entries only, as the CLI and the TUI do; the running timer joins it when it stops.
-  - **Tabs:** Timers (`1`), Clients (`2`) and Reports (`3`). Reports is being built (ALI-2622) and shows disabled until then.
-  - **Clients** (notch v0.11.0): every client with its rate, project count, this month's hours and everything still unbilled from any month (it adds up to UNBILLED). + Client adds one. Expand a client to see its projects, each with a start button and rename, plus + Add project. Edit client changes the name and hourly rate (a new rate changes past earnings too) or deletes the client, with confirmation; a project's form renames or deletes it.
+  - **Tabs:** Timers (`1`), Clients (`2`) and Reports (`3`).
   - **Timers:** the entries in a range (Today, Week, Month, All or Custom), grouped by day with each day's time and earnings, then by task, so a task worked on twice that day is one row with its sessions under it. Each row has a start/stop button, the task, client › project, its time and its status as a glyph and a word (▶ Running, ○ Unbilled, ◐ Invoiced, ● Paid). The row under the pointer or the cursor shows invoiced, paid, edit and delete in place of its time. Quick add: type to filter recent tasks and press Enter to restart one, or start the typed text; `task @client/project` places it. Edit entry fills the panel, with Task, Client, Project, Start, End, Notes and Invoiced and Paid switches. Deletes ask first. Ranges need notch v0.11.0 or later.
+  - **Clients** (notch v0.11.0): every client with its rate, project count, this month's hours and everything still unbilled from any month (it adds up to UNBILLED). + Client adds one. Expand a client to see its projects, each with a start button and rename, plus + Add project. Edit client changes the name and hourly rate (a new rate changes past earnings too) or deletes the client, with confirmation; a project's form renames or deletes it.
+  - **Reports:** a range (Today, Week, Month, Year, or Custom dates, either side left open), its hours, earnings, outstanding (invoiced, not paid) and unbilled, the hours by day with each bar's hours under it, and each client's hours, earnings and invoiced and paid counts. The numbers are `notch report -json`'s, the same as the TUI's Reports tab for the same range. Export CSV saves `notch report --csv` for the range shown to your downloads folder (`$XDG_DOWNLOAD_DIR`, then `XDG_DOWNLOAD_DIR` in `user-dirs.dirs`, then `~/Downloads`, then home) as a new file only you can read, never replacing one (` (2)`, ` (3)`…), and says where it went.
   - **Footer:** Open notch (`o`) opens the full TUI, and `?` shows every key.
-- **Keyboard:** Tab and Shift+Tab move through the panel's controls (past the last, Tab moves to the bar's next panel), `1` `2` `3` switch tabs, `?` shows the keys, Space stops or resumes, `s` stops, `o` opens notch, Esc closes. In Timers, ↑ ↓ move, → ← show and hide a row's sessions, Enter starts or stops the selected row, `n` quick adds, `e` edits, `i` and `p` toggle invoiced and paid, `x` or Delete deletes, and `t` `w` `m` `a` `f` pick Today, Week, Month, All and Custom, as in the TUI. In Clients, the arrow keys move, → and ← show and hide a client's projects, Enter shows the projects or starts the selected project, `n` adds a client, `a` adds a project, `e` edits, and `x` or Delete deletes. Esc leaves a form.
+- **Keyboard:** Tab and Shift+Tab move through the panel's controls (past the last, Tab moves to the bar's next panel), `1` `2` `3` switch tabs, `?` shows the keys, Space stops or resumes, `s` stops, `o` opens notch, Esc closes. In Timers, ↑ ↓ move, → ← show and hide a row's sessions, Enter starts or stops the selected row, `n` quick adds, `e` edits, `i` and `p` toggle invoiced and paid, `x` or Delete deletes, and `t` `w` `m` `a` `f` pick Today, Week, Month, All and Custom, as in the TUI. In Reports, `t` `w` `m` `y` pick the range, `f` opens the custom dates, and `e` exports the CSV. In Clients, the arrow keys move, → and ← show and hide a client's projects, Enter shows the projects or starts the selected project, `n` adds a client, `a` adds a project, `e` edits, and `x` or Delete deletes. Esc leaves a form.
 - **Accessibility:** every control is a real button with a 44 px target and a name for screen readers, and keyboard focus shows a ring of at least 3:1 against the background and every fill, in any theme: 0.55 alpha or more, raised per theme at runtime.
 
 The widget has no daemon of its own. Every action is a one-shot `notch` CLI call: `version`, `status`, `tasks`, `summary`, `entries`, `projects` and `clients` (with `-json`) to read, and `start`, `stop`, `edit` and `delete` to write. It also runs `notch watch` to pick up changes you make in the TUI right away.
@@ -26,10 +27,10 @@ The widget has no daemon of its own. Every action is a one-shot `notch` CLI call
 
 - `notch` on your `PATH`. The panel asks `notch version` each time it opens and hides what your notch can't do, instead of running a command that fails:
   - **v0.10.0:** the stats, a task's sessions, delete, and editing a whole task or a session's times.
-  - **v0.11.0:** unbilled, the running timer's cost, and the Clients and Reports tabs once they land.
+  - **v0.11.0:** unbilled, the running timer's cost, and the Clients and Reports tabs.
   - Run `notch upgrade` to get them.
 - **aliasOS:** the shell's `Color` palette is reached as `Commons.Color`, which Qt 6.12 requires (see aliasOS's `docs/plugins.md`).
-- **aliasOS 1.11.0 or later:** the bar icon is fitted with `OpticalGlyph.paintedSize`, which arrived with 1.11.0's bar icons.
+- **Bar icon size:** on aliasOS 1.11.0 or later, or Omarchy with its bar icon fitting (#15065), the idle icon is fitted to the bar's icon size and centred like the bar's own icons (`OpticalGlyph.paintedSize`). On an older shell it keeps its font size, as before, instead of failing to load.
 
 ## Install
 
@@ -74,7 +75,7 @@ The panel is split so each tab can be built on its own. Every file sits in the p
 | `BarWidget.qml` | The entry point: the bar chip and the panel's shell (hero, stats, tab row, footer, keys sheet, confirm), plus the data every tab shares. |
 | `TimersTab.qml` | The Timers tab body: ranges, quick add, the day list, row actions, sessions and the Edit entry editor. |
 | `ClientsTab.qml` | The Clients tab body: clients and their projects, and the client and project forms (ALI-2621). Its `Model.js` helpers are in the "Clients tab" section, tested in `test/clients.test.js`; the compact money helpers (`fitMoney`, `fitRate`, `compactMoney`) in `test/money.test.js`. |
-| `ReportsTab.qml` | The Reports tab body, a placeholder until ALI-2622. |
+| `ReportsTab.qml` | The Reports tab body: range chips, stats, hours by day, clients and CSV export, from its own `notch report -json`. |
 | `NotchTheme.qml` | Colours and sizes, one instance passed down as `theme`. Sizes cite notch's `design/tokens.json`. |
 | `NotchButton.qml` | The one button: 44 px target, accessible name, focus ring, variants `plain`, `bordered`, `primary` and `danger`, an optional key hint. |
 | `NotchChip.qml` | A toggle chip for a range picker, built on `NotchButton`. |
@@ -147,7 +148,7 @@ A tab reads anything else, such as `notch report -json` or `notch entries --from
 
 A notch older than v0.9.0 doesn't answer `version` (an unknown subcommand falls through to the TUI and exits 1), so every flag is off; a local `dev` build has them all. notch's README "Scripting" section documents each command's JSON.
 
-`Model.js` helpers for tab bodies: `parseVersion`, `versionAtLeast`, `features`, `parseSummary`, `parseTasks`, `parseEntries`, `parseClients`, `parseProjects`, `clientRate`, `earnedFor`, `formatMoney`, `formatSeconds`, `formatSessionLabel`, `formatClockTime`, `parseClockTime`, `toRfc3339`, `startOfDayMs`, `startOfWeekMs`, `billingLabel`, `contrastRatio`, `readable`, `alphaFor`, `focusAlphaFor`, `tabs` and `nextFocusStop`. Add new parsing there with a test in `test/model.test.js`.
+`Model.js` helpers for tab bodies: `parseVersion`, `versionAtLeast`, `features`, `parseSummary`, `parseTasks`, `parseEntries`, `parseClients`, `parseProjects`, `clientRate`, `earnedFor`, `formatMoney`, `formatSeconds`, `formatSessionLabel`, `formatClockTime`, `parseClockTime`, `toRfc3339`, `startOfDayMs`, `startOfWeekMs`, `billingLabel`, `contrastRatio`, `readable`, `alphaFor`, `focusAlphaFor`, `tabs` and `nextFocusStop`; for amounts in a tight spot, `fitMoney`, `fitRate`, `wholeMoney` and `compactMoney` (the TUI's rules); and for Reports, `parseReport`, `reportRangeLabel`, `checkReportRange`, `reportChartBars` and the CSV export's `exportName` and `exportDirs`. Add new parsing there with a test in `test/model.test.js`.
 
 ## License
 
