@@ -1,12 +1,13 @@
 import QtQuick
 import qs.Commons
 
-// The panel's confirm, over the whole panel: a message and two 44 px
-// buttons, Cancel and a danger-styled confirm. Cancel is selected when it
-// opens, so a reflexive Enter doesn't delete tracked time.
+// The panel's confirm, over the whole panel (the RdBarDelete board): a
+// title ("Delete this entry?"), a message, and two 44 px buttons, a
+// danger-styled confirm and Keep it. Keep it is selected when it opens,
+// so a reflexive Enter doesn't delete tracked time.
 //
 // The shell owns the one instance; a tab body asks for it with
-// shell.requestConfirm(message, confirmText, cmd) and the shell runs cmd
+// shell.requestConfirm(message, confirmText, cmd, title) and the shell runs cmd
 // (a notch argv) once confirmed. Keys arrive through handleKey(): Left,
 // Right and Tab switch buttons, Enter picks, Escape cancels.
 Item {
@@ -15,10 +16,11 @@ Item {
   required property NotchTheme theme
 
   property bool opened: false
+  property string title: ""
   property string message: ""
-  property string cancelText: "Cancel"
+  property string cancelText: "Keep it"
   property string confirmText: "Delete"
-  // 0 = Cancel, 1 = confirm.
+  // 0 = Keep it, 1 = confirm.
   property int selectedIndex: 0
 
   signal canceled()
@@ -46,7 +48,7 @@ Item {
   visible: opened
 
   Accessible.role: Accessible.AlertMessage
-  Accessible.name: root.message
+  Accessible.name: root.title !== "" ? root.title + " " + root.message : root.message
 
   // Scrim: dims the panel behind, and a click on it cancels.
   Rectangle {
@@ -63,7 +65,7 @@ Item {
     anchors.centerIn: parent
     color: root.theme.background
     radius: root.theme.radius
-    border.width: 1
+    border.width: root.theme.focusWidth
     border.color: root.theme.errorText
 
     MouseArea { anchors.fill: parent }
@@ -73,6 +75,19 @@ Item {
       anchors.fill: parent
       anchors.margins: Style.spacing.huge
       spacing: Style.spacing.huge
+
+      Text {
+        visible: root.title !== ""
+        width: parent.width
+        textFormat: Text.PlainText
+        text: root.title
+        color: root.theme.errorText
+        font.family: root.theme.fontFamily
+        font.pixelSize: root.theme.fontStat
+        font.bold: true
+        wrapMode: Text.WordWrap
+        Accessible.ignored: true
+      }
 
       Text {
         width: parent.width
@@ -85,25 +100,28 @@ Item {
         Accessible.ignored: true
       }
 
+      // Delete, then Keep it, each half the width, as on the board.
       Row {
-        anchors.right: parent.right
+        width: parent.width
         spacing: Style.spacing.lg
 
         NotchButton {
           theme: root.theme
-          text: root.cancelText
-          variant: "bordered"
-          hasCursor: root.selectedIndex === 0
-          onClicked: root.canceled()
-        }
-
-        NotchButton {
-          theme: root.theme
+          width: (parent.width - parent.spacing) / 2
           text: root.confirmText
           variant: "danger"
           bold: true
           hasCursor: root.selectedIndex === 1
           onClicked: root.confirmed()
+        }
+
+        NotchButton {
+          theme: root.theme
+          width: (parent.width - parent.spacing) / 2
+          text: root.cancelText
+          variant: "bordered"
+          hasCursor: root.selectedIndex === 0
+          onClicked: root.canceled()
         }
       }
     }

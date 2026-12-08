@@ -9,9 +9,12 @@ import qs.Ui
 //   NotchField { id: rate; theme: shell.theme; label: "Rate ($/h)"
 //                text: "85"; errorText: rateError }
 //
-// `label` is drawn above the field unless showLabel is false (a field whose
+// `label` is drawn above the field in caps, as on the editor boards
+// ("TASK", "HOURLY RATE"), unless showLabel is false (a field whose
 // placeholder already says what it is, like quick add); it's still the
-// accessible name. `input` is the inner qs.Ui TextField, for focus and
+// accessible name. With an error the label, the border and the message
+// ("✕ Before the start") turn the error colour, and the ✕ means colour
+// isn't the only sign. `input` is the inner qs.Ui TextField, for focus and
 // selection: `rate.input.forceActiveFocus()`.
 FocusScope {
   id: root
@@ -42,10 +45,12 @@ FocusScope {
     Text {
       visible: root.showLabel && root.label !== ""
       textFormat: Text.PlainText
-      text: root.label
-      color: root.theme.dim
+      text: root.label.toUpperCase()
+      color: root.errorText !== "" ? root.theme.errorText : root.theme.dim
       font.family: root.theme.fontFamily
-      font.pixelSize: root.theme.fontSmall
+      font.pixelSize: root.theme.fontCaption
+      font.bold: true
+      font.letterSpacing: root.theme.capsSpacing
       Accessible.ignored: true
     }
 
@@ -84,7 +89,7 @@ FocusScope {
       visible: text !== ""
       width: parent.width
       textFormat: Text.PlainText
-      text: root.errorText !== "" ? root.errorText : root.hintText
+      text: root.errorText !== "" ? "✕ " + root.errorText : root.hintText
       color: root.errorText !== "" ? root.theme.errorText : root.theme.dim
       font.family: root.theme.fontFamily
       font.pixelSize: root.theme.fontSmall
