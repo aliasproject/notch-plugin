@@ -998,14 +998,9 @@ function billingCounts(c) {
     + (Number(c && c.paid) || 0) + "/" + n + " paid"
 }
 
+// A Date's local "2026-12-03", as notch's report dates are.
 function _isoDate(d) {
-  var m = d.getMonth() + 1, day = d.getDate()
-  return d.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (day < 10 ? "0" : "") + day
-}
-
-// The local date of a time, "2026-12-03", as notch's report dates are.
-function localIsoDate(ms) {
-  return _isoDate(new Date(ms))
+  return localDate(d.getTime())
 }
 
 // The report's days for the bars. This week runs to today, as in notch

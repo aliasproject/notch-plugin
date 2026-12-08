@@ -270,7 +270,7 @@ exit 1
     onExited: function(code) {
       var parsed = code === 0 ? Model.parseReport(reportOut.text) : null
       if (parsed) {
-        root.todayIso = Model.localIsoDate(Date.now())
+        root.todayIso = Model.localDate(Date.now())
         root.report = parsed
         root.loadError = ""
       } else {
